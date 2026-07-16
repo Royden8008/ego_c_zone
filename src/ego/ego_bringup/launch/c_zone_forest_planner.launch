@@ -1,0 +1,158 @@
+<launch> <!-- 国赛 C 区森林规划专用 launch 根节点。 -->
+  <!-- 本文件只启动 EGO 规划、轨迹转换、目标发布，不启动硬件链路或 px4ctrl。 -->
+  <!-- 使用顺序: 先启动硬件定位链路，再启动本 launch。 -->
+  <!-- 启动后先确认 /Odometry、/cloud_registered、/mavros/local_position/odom 正常。 -->
+  <!-- 飞机起飞并稳定悬停后，再把 /position_cmd_adapter/enabled 设为 true。 -->
+  <!-- 默认由 c_zone_goal_publisher 发布预置 C 区目标点到 /move_base_simple/goal。 -->
+  <arg name="drone_id" default="0"/> <!-- EGO 多机编号；单机固定用 0。 -->
+  <arg name="obj_num" default="0"/> <!-- 动态障碍物预测数量；C 区单机实飞先设 0。 -->
+  <arg name="odom_topic" default="/Odometry"/> <!-- EGO planner 使用的 FAST-LIO 里程计输入话题。 -->
+  <arg name="cloud_topic" default="/cloud_registered"/> <!-- EGO 建图避障使用的 FAST-LIO 注册点云话题。 -->
+  <arg name="mavros_odom_topic" default="/mavros/local_position/odom"/> <!-- 适配器用来读取 PX4/MAVROS 当前本地位姿的话题。 -->
+  <arg name="map_size_x" default="30"/> <!-- EGO 局部地图 x 方向尺寸，单位 m。 -->
+  <arg name="map_size_y" default="30"/> <!-- EGO 局部地图 y 方向尺寸，单位 m。 -->
+  <arg name="map_size_z" default="2.2"/> <!-- EGO 地图 z 方向高度范围，覆盖 C 区 1.35m 巡航高度。 -->
+  <arg name="local_update_range_z" default="2.2"/> <!-- 点云局部更新的 z 方向范围，需不小于巡航高度附近障碍范围。 -->
+  <arg name="cruise_z" default="1.35"/> <!-- C 区默认巡航高度，单位 m。 -->
+  <arg name="flight_z_min" default="1.15"/> <!-- EGO 和适配器共同使用的最低飞行高度，单位 m。 -->
+  <arg name="max_z" default="1.5"/> <!-- EGO 和适配器共同使用的最高飞行高度，单位 m。 -->
+  <arg name="max_vel" default="0.5"/> <!-- EGO 和适配器使用的最大速度，单位 m/s。 -->
+  <arg name="max_acc" default="0.4"/> <!-- EGO 和适配器使用的最大加速度，单位 m/s^2。 -->
+  <arg name="planning_horizon" default="5.0"/> <!-- EGO 向前规划距离，单位 m。 -->
+  <arg name="obstacles_inflation" default="0.45"/> <!-- 障碍物膨胀半径，越大越保守但窄通道越难过。 -->
+  <arg name="adapter_enabled" default="false"/> <!-- 适配器默认关闭，避免一启动就抢 /mavros/setpoint_raw/local 控制权。 -->
+  <arg name="publish_terminal_hold" default="true"/> <!-- true=轨迹结束后 traj_server 持续发布精确终点，供实机收敛。 -->
+  <arg name="start_tracking_monitor" default="true"/> <!-- true=只记录实际状态与规划轨迹偏差，不触发任何控制动作。 -->
+  <!-- C 区目标点参数；默认 relative，按 C 区接管点的机头方向解释 dx/dy。 -->
+  <arg name="goal_mode" default="relative"/> <!-- relative=相对接管点机体系偏移；absolute=直接使用 EGO world 坐标。 -->
+  <arg name="goal_dx" default="4.0"/> <!-- [relative] 相对接管点机头前方偏移，单位 m。 -->
+  <arg name="goal_dy" default="0.0"/> <!-- [relative] 相对接管点左右偏移，单位 m；公式与校赛 mission_manager 一致。 -->
+  <arg name="goal_dyaw_deg" default="0.0"/> <!-- [relative] 相对接管时 yaw 的目标偏航角偏移，单位 deg。 -->
+  <arg name="goal_x" default="4.0"/> <!-- [absolute] 自动目标点 EGO world x 坐标，单位 m。 -->
+  <arg name="goal_y" default="0.0"/> <!-- [absolute] 自动目标点 EGO world y 坐标，单位 m。 -->
+  <arg name="goal_z" default="0.0"/> <!-- 自动目标 PoseStamped 的 z；EGO 手动目标最终会使用 manual_target_z。 -->
+  <arg name="goal_yaw" default="0.0"/> <!-- [absolute] 自动目标点偏航角，单位 rad。 -->
+  <arg name="goal_frame" default="world"/> <!-- 自动目标点所在坐标系，需与 EGO world 对齐。 -->
+  <arg name="auto_send_goal" default="true"/> <!-- 是否由 c_zone_goal_publisher 自动发送目标点。 -->
+  <arg name="wait_for_adapter_enabled_before_goal" default="true"/> <!-- 自动发目标前是否等待 adapter enabled，防止先出轨迹后无人转发。 -->
+  <arg name="start_goal_publisher" default="true"/> <!-- 是否启动内置目标发布器；mission 版会关闭，由总控统一发目标。 -->
+  <!-- flight_type=1 表示 EGO 接收 /move_base_simple/goal，本 launch 内置目标发布节点会发这个话题。 -->
+  <arg name="flight_type" default="1"/> <!-- EGO 目标模式；C 区单独测试默认用手动目标模式。 -->
+  <!-- 以下 point 参数是 flight_type=2 预置航点模式的占位，默认不主动使用。 -->
+  <arg name="point_num" default="1"/> <!-- 预置航点数量；flight_type=1 时基本不用。 -->
+  <arg name="point0_x" default="4.0"/> <!-- 预置航点 0 的 x 坐标。 -->
+  <arg name="point0_y" default="0.0"/> <!-- 预置航点 0 的 y 坐标。 -->
+  <arg name="point0_z" default="$(arg cruise_z)"/> <!-- 预置航点 0 的 z 高度。 -->
+  <arg name="point1_x" default="0.0"/> <!-- 预置航点 1 的 x 坐标，占位。 -->
+  <arg name="point1_y" default="0.0"/> <!-- 预置航点 1 的 y 坐标，占位。 -->
+  <arg name="point1_z" default="$(arg cruise_z)"/> <!-- 预置航点 1 的 z 高度，占位。 -->
+  <arg name="point2_x" default="0.0"/> <!-- 预置航点 2 的 x 坐标，占位。 -->
+  <arg name="point2_y" default="0.0"/> <!-- 预置航点 2 的 y 坐标，占位。 -->
+  <arg name="point2_z" default="$(arg cruise_z)"/> <!-- 预置航点 2 的 z 高度，占位。 -->
+  <arg name="point3_x" default="0.0"/> <!-- 预置航点 3 的 x 坐标，占位。 -->
+  <arg name="point3_y" default="0.0"/> <!-- 预置航点 3 的 y 坐标，占位。 -->
+  <arg name="point3_z" default="$(arg cruise_z)"/> <!-- 预置航点 3 的 z 高度，占位。 -->
+  <arg name="point4_x" default="0.0"/> <!-- 预置航点 4 的 x 坐标，占位。 -->
+  <arg name="point4_y" default="0.0"/> <!-- 预置航点 4 的 y 坐标，占位。 -->
+  <arg name="point4_z" default="$(arg cruise_z)"/> <!-- 预置航点 4 的 z 高度，占位。 -->
+  <include file="$(find ego_planner)/launch/advanced_param_exp.xml"> <!-- 启动 EGO planner 主节点并传入 C 区参数。 -->
+    <arg name="drone_id" value="$(arg drone_id)"/> <!-- 传入无人机编号。 -->
+    <arg name="map_size_x_" value="$(arg map_size_x)"/> <!-- 传入地图 x 尺寸。 -->
+    <arg name="map_size_y_" value="$(arg map_size_y)"/> <!-- 传入地图 y 尺寸。 -->
+    <arg name="map_size_z_" value="$(arg map_size_z)"/> <!-- 传入地图 z 尺寸。 -->
+    <arg name="odometry_topic" value="$(arg odom_topic)"/> <!-- 把 EGO 里程计输入绑定到 FAST-LIO /Odometry。 -->
+    <arg name="obj_num_set" value="$(arg obj_num)"/> <!-- 传入动态障碍物数量。 -->
+    <arg name="camera_pose_topic" value="nouse1"/> <!-- 不使用深度图相机位姿输入，占位关闭。 -->
+    <arg name="depth_topic" value="nouse2"/> <!-- 不使用深度图输入，占位关闭。 -->
+    <arg name="cloud_topic" value="$(arg cloud_topic)"/> <!-- 把 EGO 点云输入绑定到 /cloud_registered。 -->
+    <arg name="cx" value="323.3316345214844"/> <!-- 深度相机内参 cx，占位保留给原 EGO 参数接口。 -->
+    <arg name="cy" value="234.95498657226562"/> <!-- 深度相机内参 cy，占位保留给原 EGO 参数接口。 -->
+    <arg name="fx" value="384.39654541015625"/> <!-- 深度相机内参 fx，占位保留给原 EGO 参数接口。 -->
+    <arg name="fy" value="384.39654541015625"/> <!-- 深度相机内参 fy，占位保留给原 EGO 参数接口。 -->
+    <arg name="max_vel" value="$(arg max_vel)"/> <!-- 传入 EGO 最大速度。 -->
+    <arg name="max_acc" value="$(arg max_acc)"/> <!-- 传入 EGO 最大加速度。 -->
+    <arg name="planning_horizon" value="$(arg planning_horizon)"/> <!-- 传入规划视距。 -->
+    <arg name="local_update_range_z" value="$(arg local_update_range_z)"/> <!-- 传入 z 方向点云更新范围。 -->
+    <arg name="obstacles_inflation" value="$(arg obstacles_inflation)"/> <!-- 传入障碍物膨胀半径。 -->
+    <arg name="manual_target_z" value="$(arg cruise_z)"/> <!-- RViz/目标发布器给目标时，EGO 使用的实际目标高度。 -->
+    <arg name="use_flight_z_limits" value="true"/> <!-- C 区启用规划高度带，禁止从树下或树顶绕行。 -->
+    <arg name="flight_z_min" value="$(arg flight_z_min)"/> <!-- 规划最低高度与 adapter 保持一致。 -->
+    <arg name="flight_z_max" value="$(arg max_z)"/> <!-- 规划最高高度与 adapter 保持一致。 -->
+    <arg name="use_distinctive_trajs" value="true"/> <!-- 不启用多候选差异化轨迹，保持单机简单测试。 -->
+    <arg name="flight_type" value="$(arg flight_type)"/> <!-- 传入 EGO 目标模式。 -->
+    <arg name="point_num" value="$(arg point_num)"/> <!-- 传入预置航点数量。 -->
+    <arg name="point0_x" value="$(arg point0_x)"/> <!-- 传入预置航点 0 的 x。 -->
+    <arg name="point0_y" value="$(arg point0_y)"/> <!-- 传入预置航点 0 的 y。 -->
+    <arg name="point0_z" value="$(arg point0_z)"/> <!-- 传入预置航点 0 的 z。 -->
+    <arg name="point1_x" value="$(arg point1_x)"/> <!-- 传入预置航点 1 的 x。 -->
+    <arg name="point1_y" value="$(arg point1_y)"/> <!-- 传入预置航点 1 的 y。 -->
+    <arg name="point1_z" value="$(arg point1_z)"/> <!-- 传入预置航点 1 的 z。 -->
+    <arg name="point2_x" value="$(arg point2_x)"/> <!-- 传入预置航点 2 的 x。 -->
+    <arg name="point2_y" value="$(arg point2_y)"/> <!-- 传入预置航点 2 的 y。 -->
+    <arg name="point2_z" value="$(arg point2_z)"/> <!-- 传入预置航点 2 的 z。 -->
+    <arg name="point3_x" value="$(arg point3_x)"/> <!-- 传入预置航点 3 的 x。 -->
+    <arg name="point3_y" value="$(arg point3_y)"/> <!-- 传入预置航点 3 的 y。 -->
+    <arg name="point3_z" value="$(arg point3_z)"/> <!-- 传入预置航点 3 的 z。 -->
+    <arg name="point4_x" value="$(arg point4_x)"/> <!-- 传入预置航点 4 的 x。 -->
+    <arg name="point4_y" value="$(arg point4_y)"/> <!-- 传入预置航点 4 的 y。 -->
+    <arg name="point4_z" value="$(arg point4_z)"/> <!-- 传入预置航点 4 的 z。 -->
+  </include> <!-- EGO planner 参数 include 结束。 -->
+  <node pkg="ego_planner" name="drone_$(arg drone_id)_traj_server" type="traj_server" output="screen"> <!-- 启动 traj_server，把 B 样条轨迹采样成 /position_cmd。 -->
+    <remap from="~planning/bspline" to="drone_$(arg drone_id)_planning/bspline"/> <!-- 订阅当前无人机的 EGO B 样条轨迹话题。 -->
+    <param name="traj_server/time_forward" value="1.0" type="double"/> <!-- yaw 前视时间，用于沿轨迹方向朝向。 -->
+    <param name="traj_server/publish_terminal_hold" value="$(arg publish_terminal_hold)" type="bool"/> <!-- C 区轨迹结束后继续发布最终位置和零速度。 -->
+  </node> <!-- traj_server 节点结束。 -->
+  <node pkg="ego_bringup" name="position_cmd_adapter" type="position_cmd_to_mavros_local.py" output="screen"> <!-- 启动 /position_cmd 到 /mavros/setpoint_raw/local 的适配节点。 -->
+    <param name="enabled" value="$(arg adapter_enabled)"/> <!-- adapter 初始是否启用；实飞建议起飞悬停后手动启用。 -->
+    <param name="cmd_topic" value="/position_cmd"/> <!-- adapter 订阅 EGO traj_server 输出的位置命令。 -->
+    <param name="odom_topic" value="$(arg mavros_odom_topic)"/> <!-- adapter 用 MAVROS odom 获取当前位姿和 hold 姿态。 -->
+    <param name="setpoint_topic" value="/mavros/setpoint_raw/local"/> <!-- adapter 输出给 PX4 OFFBOARD 的 local setpoint。 -->
+    <param name="output_rate" value="30.0"/> <!-- adapter 发布 setpoint 的频率，必须持续高于 PX4 OFFBOARD 要求。 -->
+    <param name="command_timeout" value="0.35"/> <!-- /position_cmd 超过该时间未更新就切 hold。 -->
+    <param name="max_vel" value="$(arg max_vel)"/> <!-- adapter 内部限速，防止目标跳变过快。 -->
+    <param name="max_acc" value="$(arg max_acc)"/> <!-- adapter 内部限加速度，让 setpoint 更平滑。 -->
+    <param name="min_z" value="$(arg flight_z_min)"/> <!-- 与 EGO 规划最低高度一致，作为执行端最后保护。 -->
+    <param name="max_z" value="$(arg max_z)"/> <!-- adapter 发布 setpoint 的最高 z，避免超过 C 区高度限制。 -->
+    <param name="expected_frame" value="world"/> <!-- 期望 /position_cmd 的 frame_id，提醒检查 EGO world 与 MAVROS local 对齐。 -->
+    <param name="initial_error_limit" value="1.5"/> <!-- 首个 EGO 指令与 MAVROS 当前位姿允许的最大距离差。 -->
+    <param name="reject_large_initial_error" value="true"/> <!-- 初始误差过大时拒绝执行，防止坐标原点不一致直接飞走。 -->
+    <param name="use_velocity_feedforward" value="true"/> <!-- 向 PX4 发送 adapter 限幅后的速度前馈；设 false 可退回纯位置控制。 -->
+    <param name="use_accel_feedforward" value="false"/> <!-- 第一版不向 PX4 发送加速度前馈，避免推力/动态模型风险。 -->
+  </node> <!-- position_cmd_adapter 节点结束。 -->
+  <group if="$(arg start_tracking_monitor)"> <!-- 只读诊断节点，不修改 adapter、PX4 模式或 setpoint。 -->
+    <node pkg="ego_bringup" name="c_zone_tracking_monitor" type="c_zone_tracking_monitor.py" output="screen">
+      <param name="ego_odom_topic" value="$(arg odom_topic)"/>
+      <param name="mavros_odom_topic" value="$(arg mavros_odom_topic)"/>
+      <param name="setpoint_topic" value="/mavros/setpoint_raw/local"/>
+      <param name="bspline_topic" value="/drone_$(arg drone_id)_planning/bspline"/>
+      <param name="inflated_cloud_topic" value="/drone_$(arg drone_id)_ego_planner_node/grid_map/occupancy_inflate"/>
+      <param name="diagnostics_topic" value="/c_zone_tracking_monitor/diagnostics"/>
+      <param name="output_rate" value="5.0" type="double"/>
+      <param name="input_timeout" value="0.5" type="double"/>
+      <param name="projection_window" value="5.0" type="double"/>
+      <param name="projection_step" value="0.05" type="double"/>
+    </node>
+  </group>
+  <group if="$(arg start_goal_publisher)"> <!-- 手动调试版启动内置目标发布器；一键 mission 版关闭。 -->
+    <node pkg="ego_bringup" name="c_zone_goal_publisher" type="c_zone_goal_publisher.py" output="screen"> <!-- 启动 C 区目标发布节点，向 EGO 发 /move_base_simple/goal。 -->
+      <param name="goal_topic" value="/move_base_simple/goal"/> <!-- 目标发布到 EGO 手动目标订阅的话题。 -->
+      <param name="odom_topic" value="$(arg odom_topic)"/> <!-- 目标发布器等待 FAST-LIO 里程计正常后再工作。 -->
+      <param name="goal_frame" value="$(arg goal_frame)"/> <!-- 目标消息的 frame_id。 -->
+      <param name="goal_mode" value="$(arg goal_mode)"/> <!-- 目标坐标模式：relative 或 absolute。 -->
+      <param name="goal_dx" value="$(arg goal_dx)" type="double"/> <!-- relative 模式目标前向偏移。 -->
+      <param name="goal_dy" value="$(arg goal_dy)" type="double"/> <!-- relative 模式目标侧向偏移。 -->
+      <param name="goal_dyaw_deg" value="$(arg goal_dyaw_deg)" type="double"/> <!-- relative 模式目标偏航角偏移。 -->
+      <param name="goal_x" value="$(arg goal_x)" type="double"/> <!-- absolute 模式目标 x 坐标。 -->
+      <param name="goal_y" value="$(arg goal_y)" type="double"/> <!-- absolute 模式目标 y 坐标。 -->
+      <param name="goal_z" value="$(arg goal_z)" type="double"/> <!-- 目标消息 z 坐标；EGO 实际使用 manual_target_z 控高。 -->
+      <param name="goal_yaw" value="$(arg goal_yaw)" type="double"/> <!-- 目标偏航角。 -->
+      <param name="auto_send_goal" value="$(arg auto_send_goal)" type="bool"/> <!-- 是否自动发送目标；false 时只启动节点不主动发。 -->
+      <param name="wait_for_adapter_enabled" value="$(arg wait_for_adapter_enabled_before_goal)" type="bool"/> <!-- 是否等 adapter 启用后才发目标。 -->
+      <param name="adapter_enabled_param" value="/position_cmd_adapter/enabled"/> <!-- 目标发布器检查 adapter 是否启用的 rosparam 名称。 -->
+      <param name="require_odom" value="true"/> <!-- 要求收到 odom 后才允许发目标。 -->
+      <param name="odom_timeout" value="0.5"/> <!-- odom 超时时间，超过则认为定位输入不稳定。 -->
+      <param name="publish_count" value="5"/> <!-- 目标重复发布次数，提高 EGO 收到目标的可靠性。 -->
+      <param name="publish_rate" value="5.0"/> <!-- 目标重复发布频率，单位 Hz。 -->
+    </node> <!-- c_zone_goal_publisher 节点结束。 -->
+  </group>
+</launch> <!-- 国赛 C 区森林规划专用 launch 结束。 -->

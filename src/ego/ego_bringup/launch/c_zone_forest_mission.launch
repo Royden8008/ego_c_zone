@@ -1,0 +1,116 @@
+<launch> <!-- 国赛 C 区森林一键任务的 launch 根节点。 -->
+  <!-- 本文件负责组合 EGO 规划链和任务总控，不负责启动雷达、FAST-LIO、MAVROS 等硬件链路。 -->
+  <!-- 启动前必须保证 /mavros/state、/mavros/local_position/odom、/Odometry 和 /cloud_registered 正常。 -->
+  <!-- 状态流程：地面等待 -> OFFBOARD 起飞 -> 发布 EGO 目标 -> 穿森林 -> AUTO.LAND。 -->
+  <arg name="drone_id" default="0"/> <!-- EGO 多机编号；当前单机使用 0。 -->
+  <arg name="obj_num" default="0"/> <!-- 动态障碍物预测数量；C 区静态森林环境使用 0。 -->
+  <arg name="odom_topic" default="/Odometry"/> <!-- EGO/FAST-LIO 的 world 坐标里程计话题。 -->
+  <arg name="cloud_topic" default="/cloud_registered"/> <!-- FAST-LIO 输出的注册点云，供 EGO 建图避障。 -->
+  <arg name="mavros_odom_topic" default="/mavros/local_position/odom"/> <!-- MAVROS 本地位姿，用于起飞、降落和控制权切换。 -->
+  <arg name="map_size_x" default="20"/> <!-- EGO 地图 x 方向尺寸，单位 m。 -->
+  <arg name="map_size_y" default="20"/> <!-- EGO 地图 y 方向尺寸，单位 m。 -->
+  <arg name="map_size_z" default="2.2"/> <!-- EGO 地图 z 方向尺寸，需覆盖巡航高度及树木点云。 -->
+  <arg name="local_update_range_z" default="2.2"/> <!-- 局部点云 z 方向更新范围，单位 m。 -->
+  <arg name="cruise_z" default="1.35"/> <!-- 本地坐标系绝对起飞/巡航高度，要求起飞前 z 接近 0，单位 m。 -->
+  <arg name="flight_z_min" default="1.15"/> <!-- EGO 规划和 adapter 共同使用的最低飞行高度，单位 m。 -->
+  <arg name="max_z" default="1.5"/> <!-- EGO 规划和 adapter 共同使用的最高飞行高度，单位 m。 -->
+  <arg name="max_vel" default="0.3"/> <!-- EGO 规划及 adapter 限制的最大速度，单位 m/s。 -->
+  <arg name="max_acc" default="0.2"/> <!-- EGO 规划及 adapter 限制的最大加速度，单位 m/s^2。 -->
+  <arg name="planning_horizon" default="5.0"/> <!-- 常用，EGO 每次向前规划的距离，需要小于有效点云感知距离，单位 m。 -->
+  <arg name="obstacles_inflation" default="0.3"/> <!-- 障碍物膨胀半径，越大越保守，单位 m。 -->
+
+  <arg name="goal_mode" default="relative"/> <!-- relative=相对起飞位姿；absolute=直接使用 EGO world 坐标。 -->
+  <arg name="goal_dx" default="4.0"/> <!-- relative 模式：沿起飞时机头前方的目标偏移，单位 m。 -->
+  <arg name="goal_dy" default="0.0"/> <!-- relative 模式：沿起飞时机体左侧的目标偏移，单位 m。 -->
+  <arg name="goal_dyaw_deg" default="0.0"/> <!-- relative 模式：相对起飞 yaw 的目标偏航角增量，单位 deg。 -->
+  <arg name="goal_x" default="4.0"/> <!-- absolute 模式：目标在 EGO world 下的 x 坐标，单位 m。 -->
+  <arg name="goal_y" default="0.0"/> <!-- absolute 模式：目标在 EGO world 下的 y 坐标，单位 m。 -->
+  <arg name="goal_yaw" default="0.0"/> <!-- absolute 模式：目标偏航角，单位 rad；EGO 当前主要按位置规划。 -->
+  <arg name="goal_frame" default="world"/> <!-- 发布给 EGO 的目标消息 frame_id，必须与 EGO world 对齐。 -->
+  <arg name="takeoff_delay" default="5.0"/> <!-- 起飞前持续预发送 setpoint 的等待时间，单位 s。 -->
+  <arg name="takeoff_timeout" default="20.0"/> <!-- 请求 OFFBOARD、解锁并爬升到目标高度的最大等待时间，单位 s。 -->
+  <arg name="altitude_tol" default="0.05"/> <!-- 接管前与起飞目标高度的最大误差，单位 m。 -->
+  <arg name="handover_z_margin" default="0.10"/> <!-- 接管高度必须高于规划下限的额外余量，单位 m。 -->
+  <arg name="takeoff_settle_time" default="0.5"/> <!-- 高度和垂直速度连续稳定多久才允许接管，单位 s。 -->
+  <arg name="takeoff_vertical_speed_max" default="0.15"/> <!-- 接管时允许的最大垂直速度绝对值，单位 m/s。 -->
+  <arg name="initial_z_abs_limit" default="0.15"/> <!-- 绝对高度模式允许的起飞前 z 绝对值上限，单位 m。 -->
+  <arg name="goal_tolerance" default="0.15"/> <!-- 常用。判断到达目标的水平距离容差，单位 m。 -->
+  <arg name="goal_z_tolerance" default="0.15"/> <!-- 判断到达目标的高度误差容差，单位 m。 -->
+  <arg name="goal_settle" default="1.0"/> <!-- 常用。连续处于目标容差内多久才确认到达，单位 s。 -->
+  <arg name="goal_timeout" default="90.0"/> <!-- EGO 穿森林阶段允许的最长时间，单位 s。 -->
+  <arg name="adapter_handover_time" default="0.5"/> <!-- adapter 稳定悬停后再发 EGO 目标的等待时间，单位 s。 -->
+  <arg name="adapter_handover_timeout" default="2.0"/> <!-- adapter 接管悬停的最大等待时间，单位 s。 -->
+  <arg name="publish_terminal_hold" default="true"/> <!-- true=traj_server 在轨迹结束后持续发布精确终点。 -->
+  <arg name="start_tracking_monitor" default="true"/> <!-- true=记录规划/实际偏差诊断，不执行自动保护。 -->
+  <arg name="land_after_goal" default="true"/> <!-- true=到点自动 AUTO.LAND；false=到点后保持悬停。 -->
+  <arg name="land_timeout" default="60.0"/> <!-- 进入降落流程后等待 PX4 自动落地并上锁的最长时间，单位 s。 -->
+  <arg name="setpoint_timeout" default="0.5"/> <!-- 森林飞行时 setpoint 断流判定时间，超时进入失败保护，单位 s。 -->
+  <arg name="require_cloud" default="true"/> <!-- true=起飞前必须检测到新鲜点云，避免无感知起飞。 -->
+  <arg name="require_frame_consistency" default="true"/> <!-- true=起飞前检查 EGO 与 MAVROS 初始坐标是否一致。 -->
+  <arg name="frame_error_limit" default="1.0"/> <!-- 两套里程计初始位置允许的最大距离差，单位 m。 -->
+  <arg name="frame_yaw_error_limit_deg" default="8.0"/> <!-- 两套里程计初始 yaw 允许的最大差值，单位 deg。 -->
+
+  <include file="$(find ego_bringup)/launch/c_zone_forest_planner.launch"> <!-- 复用 C 区 EGO planner、traj_server 和 adapter 启动配置。 -->
+    <arg name="drone_id" value="$(arg drone_id)"/> <!-- 把无人机编号传给规划 launch。 -->
+    <arg name="obj_num" value="$(arg obj_num)"/> <!-- 把动态障碍物数量传给规划 launch。 -->
+    <arg name="odom_topic" value="$(arg odom_topic)"/> <!-- 把 EGO 里程计话题传给规划 launch。 -->
+    <arg name="cloud_topic" value="$(arg cloud_topic)"/> <!-- 把注册点云话题传给规划 launch。 -->
+    <arg name="mavros_odom_topic" value="$(arg mavros_odom_topic)"/> <!-- 把 MAVROS 本地里程计话题传给 adapter。 -->
+    <arg name="map_size_x" value="$(arg map_size_x)"/> <!-- 传入地图 x 尺寸。 -->
+    <arg name="map_size_y" value="$(arg map_size_y)"/> <!-- 传入地图 y 尺寸。 -->
+    <arg name="map_size_z" value="$(arg map_size_z)"/> <!-- 传入地图 z 尺寸。 -->
+    <arg name="local_update_range_z" value="$(arg local_update_range_z)"/> <!-- 传入 z 方向局部更新范围。 -->
+    <arg name="cruise_z" value="$(arg cruise_z)"/> <!-- 传入 EGO 规划目标高度。 -->
+    <arg name="flight_z_min" value="$(arg flight_z_min)"/> <!-- 传入规划和执行共同使用的最低高度。 -->
+    <arg name="max_z" value="$(arg max_z)"/> <!-- 传入 adapter 最高高度限制。 -->
+    <arg name="max_vel" value="$(arg max_vel)"/> <!-- 传入规划和 adapter 最大速度。 -->
+    <arg name="max_acc" value="$(arg max_acc)"/> <!-- 传入规划和 adapter 最大加速度。 -->
+    <arg name="planning_horizon" value="$(arg planning_horizon)"/> <!-- 传入 EGO 规划视距。 -->
+    <arg name="obstacles_inflation" value="$(arg obstacles_inflation)"/> <!-- 传入障碍物膨胀半径。 -->
+    <arg name="publish_terminal_hold" value="$(arg publish_terminal_hold)"/> <!-- 开启 C 区终点命令持续发布。 -->
+    <arg name="start_tracking_monitor" value="$(arg start_tracking_monitor)"/> <!-- 启动只读跟踪误差监测。 -->
+    <arg name="adapter_enabled" value="false"/> <!-- adapter 初始关闭，由任务总控在目标发送阶段开启。 -->
+    <arg name="auto_send_goal" value="false"/> <!-- 禁止规划 launch 自动发目标，防止与任务总控重复。 -->
+    <arg name="start_goal_publisher" value="false"/> <!-- 不启动独立目标发布节点，目标由任务总控唯一发布。 -->
+    <arg name="flight_type" value="1"/> <!-- EGO 使用 /move_base_simple/goal 手动目标模式。 -->
+  </include> <!-- C 区规划子 launch 配置结束。 -->
+  <node pkg="ego_bringup" name="c_zone_mission_manager" type="c_zone_mission_manager.py" output="screen" required="true"> <!-- 启动一键任务状态机；异常退出时 roslaunch 会结束本任务。 -->
+    <param name="mavros_odom_topic" value="$(arg mavros_odom_topic)"/> <!-- 总控用于起飞和落地判断的 MAVROS 位姿话题。 -->
+    <param name="ego_odom_topic" value="$(arg odom_topic)"/> <!-- 总控用于目标换算和到点判断的 EGO 位姿话题。 -->
+    <param name="cloud_topic" value="$(arg cloud_topic)"/> <!-- 总控用于起飞前检查的点云话题。 -->
+    <param name="goal_topic" value="/move_base_simple/goal"/> <!-- 总控向 EGO 发布目标点的话题。 -->
+    <param name="setpoint_topic" value="/mavros/setpoint_raw/local"/> <!-- 起飞、悬停及 adapter 输出共用的 PX4 setpoint 话题。 -->
+    <param name="adapter_enabled_param" value="/position_cmd_adapter/enabled"/> <!-- 总控通过该参数切换 adapter 控制权。 -->
+    <param name="cruise_z" value="$(arg cruise_z)" type="double"/> <!-- 传入起飞和巡航高度。 -->
+    <param name="flight_z_min" value="$(arg flight_z_min)" type="double"/> <!-- 传入 EGO 规划最低高度，用于计算接管安全余量。 -->
+    <param name="flight_z_max" value="$(arg max_z)" type="double"/> <!-- 传入 EGO 规划最高高度，用于限制接管高度。 -->
+    <param name="takeoff_delay" value="$(arg takeoff_delay)" type="double"/> <!-- 传入起飞前 setpoint 预发送时间。 -->
+    <param name="takeoff_timeout" value="$(arg takeoff_timeout)" type="double"/> <!-- 传入起飞阶段超时时间。 -->
+    <param name="altitude_tol" value="$(arg altitude_tol)" type="double"/> <!-- 传入起飞高度到达容差。 -->
+    <param name="handover_z_margin" value="$(arg handover_z_margin)" type="double"/> <!-- 传入接管点相对规划下限的安全余量。 -->
+    <param name="takeoff_settle_time" value="$(arg takeoff_settle_time)" type="double"/> <!-- 传入起飞稳定确认时间。 -->
+    <param name="takeoff_vertical_speed_max" value="$(arg takeoff_vertical_speed_max)" type="double"/> <!-- 传入接管垂直速度上限。 -->
+    <param name="initial_z_abs_limit" value="$(arg initial_z_abs_limit)" type="double"/> <!-- 起飞前检查两套本地高度零点。 -->
+    <param name="goal_tolerance" value="$(arg goal_tolerance)" type="double"/> <!-- 传入目标水平到达容差。 -->
+    <param name="goal_z_tolerance" value="$(arg goal_z_tolerance)" type="double"/> <!-- 传入目标高度到达容差。 -->
+    <param name="goal_settle" value="$(arg goal_settle)" type="double"/> <!-- 传入目标稳定确认时间。 -->
+    <param name="goal_timeout" value="$(arg goal_timeout)" type="double"/> <!-- 传入森林飞行阶段超时时间。 -->
+    <param name="adapter_handover_time" value="$(arg adapter_handover_time)" type="double"/> <!-- 传入 adapter 稳定接管时间。 -->
+    <param name="adapter_handover_timeout" value="$(arg adapter_handover_timeout)" type="double"/> <!-- 传入 adapter 接管超时时间。 -->
+    <param name="land_after_goal" value="$(arg land_after_goal)" type="bool"/> <!-- 传入到点后是否自动降落。 -->
+    <param name="land_timeout" value="$(arg land_timeout)" type="double"/> <!-- 传入自动降落超时时间。 -->
+    <param name="setpoint_timeout" value="$(arg setpoint_timeout)" type="double"/> <!-- 传入 setpoint 断流判定时间。 -->
+    <param name="goal_mode" value="$(arg goal_mode)"/> <!-- 传入相对或绝对目标模式。 -->
+    <param name="goal_dx" value="$(arg goal_dx)" type="double"/> <!-- 传入相对目标前向偏移。 -->
+    <param name="goal_dy" value="$(arg goal_dy)" type="double"/> <!-- 传入相对目标侧向偏移。 -->
+    <param name="goal_dyaw_deg" value="$(arg goal_dyaw_deg)" type="double"/> <!-- 传入相对目标 yaw 增量。 -->
+    <param name="goal_x" value="$(arg goal_x)" type="double"/> <!-- 传入绝对目标 x。 -->
+    <param name="goal_y" value="$(arg goal_y)" type="double"/> <!-- 传入绝对目标 y。 -->
+    <param name="goal_yaw" value="$(arg goal_yaw)" type="double"/> <!-- 传入绝对目标 yaw。 -->
+    <param name="goal_frame" value="$(arg goal_frame)"/> <!-- 传入 EGO 目标消息 frame_id。 -->
+    <param name="require_cloud" value="$(arg require_cloud)" type="bool"/> <!-- 传入是否强制检查点云。 -->
+    <param name="require_frame_consistency" value="$(arg require_frame_consistency)" type="bool"/> <!-- 传入是否强制检查坐标一致性。 -->
+    <param name="frame_error_limit" value="$(arg frame_error_limit)" type="double"/> <!-- 传入两套里程计初始位置误差上限。 -->
+    <param name="frame_yaw_error_limit_deg" value="$(arg frame_yaw_error_limit_deg)" type="double"/> <!-- 传入两套里程计初始 yaw 误差上限。 -->
+  </node> <!-- C 区一键任务总控节点配置结束。 -->
+</launch> <!-- 国赛 C 区森林一键任务 launch 结束。 -->

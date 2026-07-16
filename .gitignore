@@ -1,0 +1,29 @@
+# Catkin / CMake build products
+/build/
+/devel/
+/install/
+/log/
+/logs/
+
+# Runtime recordings and flight logs
+/rosbags/
+/flight_logs/
+/px4_ulog/
+*.bag
+*.bag.active
+*.ulg
+*.log
+
+# Large optional sensor driver (install separately when needed)
+/src/ego/realflight_modules/realsense-ros/
+
+# Local archives, editor settings, and generated caches
+/ego_src.zip
+/.vscode/
+/src/.vscode/
+**/.vscode/
+__pycache__/
+*.py[cod]
+*.swp
+*~
+.DS_Store
