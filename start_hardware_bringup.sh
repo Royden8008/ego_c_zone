@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # =============================================================
 # 硬件与定位链路一键启动（机载电脑用）
-#   Livox MID360 -> FAST-LIO -> MAVROS/PX4 -> lidar_to_mavros(vision_pose 桥)
+#   Livox MID360 -> FAST-LIO -> MAVROS/PX4 -> 可切换定位桥
 # 注意：本脚本只起【硬件+定位层】，不含 ego_planner / px4ctrl / 比赛任务，
+#       默认 px4_input_mode:=legacy，保持原预编译 vision_pose 桥行为。
 #       规划与控制请用各自的脚本/launch 另起。
 # =============================================================
 set -euo pipefail

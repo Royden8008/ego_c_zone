@@ -20,6 +20,14 @@ def yaw_from_quat(q):
     return math.atan2(siny, cosy)
 
 
+def valid_quaternion(q):
+    values = (q.x, q.y, q.z, q.w)
+    if not finite3(values[:3]) or not math.isfinite(q.w):
+        return False
+    norm = math.sqrt(sum(value * value for value in values))
+    return 0.5 <= norm <= 1.5
+
+
 def finite3(values):
     return all(math.isfinite(v) for v in values)
 
@@ -45,10 +53,13 @@ class PositionCmdToMavrosLocal:
             "~setpoint_topic", "/mavros/setpoint_raw/local")
         self.output_rate = float(rospy.get_param("~output_rate", 30.0))
         self.command_timeout = float(rospy.get_param("~command_timeout", 0.35))
+        self.odom_timeout = float(rospy.get_param("~odom_timeout", 0.5))
         self.max_vel = float(rospy.get_param("~max_vel", 0.7))
         self.max_acc = float(rospy.get_param("~max_acc", 0.5))
         self.min_z = float(rospy.get_param("~min_z", 0.2))
         self.max_z = float(rospy.get_param("~max_z", 1.8))
+        self.hold_height_tolerance = float(
+            rospy.get_param("~hold_height_tolerance", 0.05))
         self.expected_frame = rospy.get_param("~expected_frame", "world")
         self.initial_error_limit = float(
             rospy.get_param("~initial_error_limit", 1.5))
@@ -58,16 +69,20 @@ class PositionCmdToMavrosLocal:
             rospy.get_param("~use_velocity_feedforward", False))
         self.use_accel_feedforward = bool(
             rospy.get_param("~use_accel_feedforward", False))
+        self.force_hold_topic = rospy.get_param(
+            "~force_hold_topic", "/position_cmd_adapter/force_hold")
 
         self.odom = None
         self.last_cmd = None
         self.last_cmd_time = rospy.Time(0)
+        self.last_odom_time = rospy.Time(0)
         self.last_pub_time = rospy.Time(0)
         self.last_sp_pos = None
         self.last_sp_vel = [0.0, 0.0, 0.0]
         self.hold_pose = None
         self.frame_warned = False
         self.initial_frame_ok = False
+        self.force_hold = False
 
         self.pub = rospy.Publisher(self.setpoint_topic, PositionTarget, queue_size=20)
         self.active_pub = rospy.Publisher("~active", Bool, queue_size=1, latch=True)
@@ -76,6 +91,7 @@ class PositionCmdToMavrosLocal:
 
         rospy.Subscriber(self.cmd_topic, PositionCommand, self.cmd_cb, queue_size=20)
         rospy.Subscriber(self.odom_topic, Odometry, self.odom_cb, queue_size=20)
+        rospy.Subscriber(self.force_hold_topic, Bool, self.force_hold_cb, queue_size=1)
 
         self.active_pub.publish(Bool(data=False))
         self.holding_pub.publish(Bool(data=True))
@@ -85,9 +101,14 @@ class PositionCmdToMavrosLocal:
             self.enabled, self.cmd_topic, self.odom_topic, self.setpoint_topic)
 
     def odom_cb(self, msg):
+        p = msg.pose.pose.position
+        if not finite3((p.x, p.y, p.z)) or not valid_quaternion(msg.pose.pose.orientation):
+            rospy.logerr_throttle(1.0, "position_cmd_adapter rejecting invalid MAVROS odometry")
+            return
         self.odom = msg
+        self.last_odom_time = rospy.Time.now()
         if self.hold_pose is None:
-            self.capture_hold_from_odom()
+            self.capture_hold_from_odom(require_height_band=self.force_hold)
 
     def cmd_cb(self, msg):
         if msg.header.frame_id and msg.header.frame_id != self.expected_frame and not self.frame_warned:
@@ -98,12 +119,54 @@ class PositionCmdToMavrosLocal:
         self.last_cmd = msg
         self.last_cmd_time = rospy.Time.now()
 
-    def capture_hold_from_odom(self):
-        if self.odom is None:
+    def force_hold_cb(self, msg):
+        requested = bool(msg.data)
+        if requested and not self.force_hold:
+            if self.capture_hold_from_odom(require_height_band=True):
+                self.last_sp_pos = list(self.hold_pose[0])
+                self.last_sp_vel = [0.0, 0.0, 0.0]
+                self.fault_pub.publish(Bool(data=False))
+                rospy.logerr("position_cmd_adapter forced hold at current MAVROS pose")
+            else:
+                self.fault_pub.publish(Bool(data=True))
+                rospy.logerr(
+                    "position_cmd_adapter forced hold could not capture fresh valid MAVROS pose; keeping last verified setpoint")
+        elif not requested and self.force_hold:
+            self.last_sp_pos = None
+            self.last_sp_vel = [0.0, 0.0, 0.0]
+            self.initial_frame_ok = False
+            rospy.logwarn("position_cmd_adapter forced hold released")
+        self.force_hold = requested
+
+    def odom_is_fresh(self):
+        return (
+            self.odom is not None
+            and self.last_odom_time != rospy.Time(0)
+            and (rospy.Time.now() - self.last_odom_time).to_sec() <= self.odom_timeout
+        )
+
+    def capture_hold_from_odom(self, require_height_band=False):
+        if not self.odom_is_fresh():
             return False
         p = self.odom.pose.pose.position
+        q = self.odom.pose.pose.orientation
+        if not finite3((p.x, p.y, p.z)) or not valid_quaternion(q):
+            return False
+        if require_height_band and not (
+            self.min_z - self.hold_height_tolerance
+            <= p.z
+            <= self.max_z + self.hold_height_tolerance
+        ):
+            rospy.logerr(
+                "position_cmd_adapter refusing forced hold height %.2fm outside [%.2f, %.2f]m",
+                p.z,
+                self.min_z - self.hold_height_tolerance,
+                self.max_z + self.hold_height_tolerance,
+            )
+            return False
         yaw = yaw_from_quat(self.odom.pose.pose.orientation)
-        self.hold_pose = ([p.x, p.y, clamp(p.z, self.min_z, self.max_z)], yaw)
+        z = p.z if require_height_band else clamp(p.z, self.min_z, self.max_z)
+        self.hold_pose = ([p.x, p.y, z], yaw)
         return True
 
     def capture_hold_from_last_command(self):
@@ -230,9 +293,23 @@ class PositionCmdToMavrosLocal:
         if self.last_pub_time != rospy.Time(0):
             dt = clamp((now - self.last_pub_time).to_sec(), 0.005, 0.2)
         self.last_pub_time = now
-        if self.last_sp_pos is None and self.capture_hold_from_odom():
+        if self.last_sp_pos is None and self.capture_hold_from_odom(
+                require_height_band=self.force_hold):
             self.last_sp_pos = list(self.hold_pose[0])
             self.last_sp_vel = [0.0, 0.0, 0.0]
+
+        if self.force_hold:
+            if self.hold_pose is None and not self.capture_hold_from_odom(
+                    require_height_band=True):
+                rospy.logerr_throttle(1.0, "position_cmd_adapter forced hold waiting for odom")
+                return
+            pos, yaw = self.hold_pose
+            self.last_sp_pos = list(pos)
+            self.last_sp_vel = [0.0, 0.0, 0.0]
+            self.pub.publish(self.make_position_target(pos, yaw))
+            self.active_pub.publish(Bool(data=True))
+            self.holding_pub.publish(Bool(data=True))
+            return
 
         cmd_fresh = self.command_is_fresh(now)
         if cmd_fresh and self.command_passes_initial_check(self.last_cmd):

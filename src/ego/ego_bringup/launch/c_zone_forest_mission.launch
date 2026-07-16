@@ -20,7 +20,7 @@
   <arg name="obstacles_inflation" default="0.3"/> <!-- 障碍物膨胀半径，越大越保守，单位 m。 -->
 
   <arg name="goal_mode" default="relative"/> <!-- relative=相对起飞位姿；absolute=直接使用 EGO world 坐标。 -->
-  <arg name="goal_dx" default="4.0"/> <!-- relative 模式：沿起飞时机头前方的目标偏移，单位 m。 -->
+  <arg name="goal_dx" default="5.0"/> <!-- relative 模式：沿起飞时机头前方的目标偏移，单位 m。 -->
   <arg name="goal_dy" default="0.0"/> <!-- relative 模式：沿起飞时机体左侧的目标偏移，单位 m。 -->
   <arg name="goal_dyaw_deg" default="0.0"/> <!-- relative 模式：相对起飞 yaw 的目标偏航角增量，单位 deg。 -->
   <arg name="goal_x" default="4.0"/> <!-- absolute 模式：目标在 EGO world 下的 x 坐标，单位 m。 -->
@@ -45,6 +45,8 @@
   <arg name="land_after_goal" default="true"/> <!-- true=到点自动 AUTO.LAND；false=到点后保持悬停。 -->
   <arg name="land_timeout" default="60.0"/> <!-- 进入降落流程后等待 PX4 自动落地并上锁的最长时间，单位 s。 -->
   <arg name="setpoint_timeout" default="0.5"/> <!-- 森林飞行时 setpoint 断流判定时间，超时进入失败保护，单位 s。 -->
+  <arg name="velocity_timeout" default="0.3"/> <!-- 有效速度源时间或接收时间超过该值即视为过期。 -->
+  <arg name="velocity_fault_hold_delay" default="0.5"/> <!-- 飞行中速度持续失效达到该值后锁定实际位置悬停。 -->
   <arg name="require_cloud" default="true"/> <!-- true=起飞前必须检测到新鲜点云，避免无感知起飞。 -->
   <arg name="require_frame_consistency" default="true"/> <!-- true=起飞前检查 EGO 与 MAVROS 初始坐标是否一致。 -->
   <arg name="frame_error_limit" default="1.0"/> <!-- 两套里程计初始位置允许的最大距离差，单位 m。 -->
@@ -81,6 +83,7 @@
     <param name="goal_topic" value="/move_base_simple/goal"/> <!-- 总控向 EGO 发布目标点的话题。 -->
     <param name="setpoint_topic" value="/mavros/setpoint_raw/local"/> <!-- 起飞、悬停及 adapter 输出共用的 PX4 setpoint 话题。 -->
     <param name="adapter_enabled_param" value="/position_cmd_adapter/enabled"/> <!-- 总控通过该参数切换 adapter 控制权。 -->
+    <param name="force_hold_topic" value="/position_cmd_adapter/force_hold"/> <!-- 速度故障时要求 adapter 锁定 MAVROS 实际位姿。 -->
     <param name="cruise_z" value="$(arg cruise_z)" type="double"/> <!-- 传入起飞和巡航高度。 -->
     <param name="flight_z_min" value="$(arg flight_z_min)" type="double"/> <!-- 传入 EGO 规划最低高度，用于计算接管安全余量。 -->
     <param name="flight_z_max" value="$(arg max_z)" type="double"/> <!-- 传入 EGO 规划最高高度，用于限制接管高度。 -->
@@ -100,6 +103,9 @@
     <param name="land_after_goal" value="$(arg land_after_goal)" type="bool"/> <!-- 传入到点后是否自动降落。 -->
     <param name="land_timeout" value="$(arg land_timeout)" type="double"/> <!-- 传入自动降落超时时间。 -->
     <param name="setpoint_timeout" value="$(arg setpoint_timeout)" type="double"/> <!-- 传入 setpoint 断流判定时间。 -->
+    <param name="require_velocity_valid" value="true" type="bool"/> <!-- C 区起飞和飞行均要求有效速度。 -->
+    <param name="velocity_timeout" value="$(arg velocity_timeout)" type="double"/> <!-- 传入有效速度新鲜度阈值。 -->
+    <param name="velocity_fault_hold_delay" value="$(arg velocity_fault_hold_delay)" type="double"/> <!-- 传入持续失效悬停阈值。 -->
     <param name="goal_mode" value="$(arg goal_mode)"/> <!-- 传入相对或绝对目标模式。 -->
     <param name="goal_dx" value="$(arg goal_dx)" type="double"/> <!-- 传入相对目标前向偏移。 -->
     <param name="goal_dy" value="$(arg goal_dy)" type="double"/> <!-- 传入相对目标侧向偏移。 -->

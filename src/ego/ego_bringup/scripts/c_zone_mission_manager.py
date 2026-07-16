@@ -32,6 +32,7 @@ class CZoneMissionManager:
     ADAPTER_HOLD = "ADAPTER_HOLD"
     SEND_GOAL = "SEND_GOAL"
     EGO_FLIGHT = "EGO_FLIGHT"
+    SENSOR_FAULT_HOLD = "SENSOR_FAULT_HOLD"
     LAND = "LAND"
     HOLD = "HOLD"
     DONE = "DONE"
@@ -47,6 +48,8 @@ class CZoneMissionManager:
             "~setpoint_topic", "/mavros/setpoint_raw/local")
         self.adapter_enabled_param = rospy.get_param(
             "~adapter_enabled_param", "/position_cmd_adapter/enabled")
+        self.force_hold_topic = rospy.get_param(
+            "~force_hold_topic", "/position_cmd_adapter/force_hold")
 
         self.loop_rate = float(rospy.get_param("~loop_rate", 30.0))
         self.takeoff_delay = float(rospy.get_param("~takeoff_delay", 5.0))
@@ -73,6 +76,10 @@ class CZoneMissionManager:
         self.land_after_goal = self.param_bool("~land_after_goal", True)
         self.land_timeout = float(rospy.get_param("~land_timeout", 60.0))
         self.setpoint_timeout = float(rospy.get_param("~setpoint_timeout", 0.5))
+        self.require_velocity_valid = self.param_bool("~require_velocity_valid", True)
+        self.velocity_timeout = float(rospy.get_param("~velocity_timeout", 0.3))
+        self.velocity_fault_hold_delay = float(
+            rospy.get_param("~velocity_fault_hold_delay", 0.5))
 
         self.require_cloud = self.param_bool("~require_cloud", True)
         self.cloud_timeout = float(rospy.get_param("~cloud_timeout", 1.0))
@@ -109,6 +116,9 @@ class CZoneMissionManager:
         self.last_mavros_odom_time = rospy.Time(0)
         self.last_ego_odom_time = rospy.Time(0)
         self.last_cloud_time = rospy.Time(0)
+        self.last_valid_velocity_stamp = rospy.Time(0)
+        self.ego_velocity_valid = False
+        self.velocity_invalid_since = rospy.Time(0)
         self.adapter_fault = False
         self.adapter_active = False
         self.adapter_holding = True
@@ -127,6 +137,8 @@ class CZoneMissionManager:
         self.state_pub = rospy.Publisher("~state", String, queue_size=1, latch=True)
         self.done_pub = rospy.Publisher("~done", Bool, queue_size=1, latch=True)
         self.failed_pub = rospy.Publisher("~failed", Bool, queue_size=1, latch=True)
+        self.force_hold_pub = rospy.Publisher(
+            self.force_hold_topic, Bool, queue_size=1, latch=True)
 
         rospy.Subscriber("/mavros/state", State, self.state_cb, queue_size=10)
         rospy.Subscriber(self.mavros_odom_topic, Odometry, self.mavros_odom_cb, queue_size=20)
@@ -138,6 +150,7 @@ class CZoneMissionManager:
         rospy.Subscriber("/position_cmd_adapter/holding", Bool, self.adapter_holding_cb, queue_size=1)
 
         rospy.set_param(self.adapter_enabled_param, False)
+        self.force_hold_pub.publish(Bool(data=False))
         self.publish_status(done=False, failed=False)
 
         rospy.logwarn("c_zone_mission_manager waiting for MAVROS services")
@@ -164,9 +177,61 @@ class CZoneMissionManager:
     def ego_odom_cb(self, msg):
         self.ego_odom = msg
         self.last_ego_odom_time = rospy.Time.now()
+        linear = msg.twist.twist.linear
+        self.ego_velocity_valid = all(
+            math.isfinite(v) for v in (linear.x, linear.y, linear.z)
+        ) and msg.header.stamp != rospy.Time(0)
+        if self.ego_velocity_valid:
+            self.last_valid_velocity_stamp = msg.header.stamp
 
     def cloud_cb(self, _msg):
         self.last_cloud_time = rospy.Time.now()
+
+    def velocity_is_fresh(self):
+        if not self.require_velocity_valid:
+            return True
+        if not self.ego_velocity_valid or self.last_valid_velocity_stamp == rospy.Time(0):
+            return False
+        now = rospy.Time.now()
+        source_age = (now - self.last_valid_velocity_stamp).to_sec()
+        receive_age = (now - self.last_ego_odom_time).to_sec()
+        return -0.05 <= source_age <= self.velocity_timeout and receive_age <= self.velocity_timeout
+
+    def velocity_ready_for(self, transition_name):
+        if self.velocity_is_fresh():
+            return True
+        rospy.logerr_throttle(
+            0.5,
+            "C mission blocking %s: /Odometry velocity invalid or stale",
+            transition_name,
+        )
+        return False
+
+    def monitor_velocity_or_hold(self, context):
+        if self.velocity_is_fresh():
+            self.velocity_invalid_since = rospy.Time(0)
+            return True
+
+        now = rospy.Time.now()
+        if self.velocity_invalid_since == rospy.Time(0):
+            self.velocity_invalid_since = now
+        invalid_age = (now - self.velocity_invalid_since).to_sec()
+        rospy.logerr_throttle(
+            0.5,
+            "C mission velocity invalid in %s for %.2fs; hold threshold %.2fs",
+            context,
+            invalid_age,
+            self.velocity_fault_hold_delay,
+        )
+        if invalid_age >= self.velocity_fault_hold_delay:
+            rospy.set_param(self.adapter_enabled_param, True)
+            self.force_hold_pub.publish(Bool(data=True))
+            self.failure_reason = (
+                "FAST-LIO velocity invalid or stale in %s" % context
+            )
+            self.publish_status(done=False, failed=True)
+            self.transition(self.SENSOR_FAULT_HOLD)
+        return False
 
     def setpoint_cb(self, _msg):
         self.last_setpoint_time = rospy.Time.now()
@@ -211,6 +276,10 @@ class CZoneMissionManager:
             return False
         if self.require_cloud and not self.fresh(self.last_cloud_time, self.cloud_timeout):
             rospy.loginfo_throttle(2.0, "C mission waiting for fresh %s", self.cloud_topic)
+            return False
+        if not self.velocity_is_fresh():
+            rospy.loginfo_throttle(
+                1.0, "C mission waiting for finite, fresh velocity in %s", self.ego_odom_topic)
             return False
         return True
 
@@ -479,6 +548,7 @@ class CZoneMissionManager:
         self.failure_reason = reason
         rospy.logerr("C mission failed: %s", reason)
         rospy.set_param(self.adapter_enabled_param, False)
+        self.force_hold_pub.publish(Bool(data=False))
         self.capture_hold_pose()
         self.publish_status(done=False, failed=True)
         self.transition(self.FAILED)
@@ -490,6 +560,7 @@ class CZoneMissionManager:
 
         if self.state == self.WAIT_READY:
             rospy.set_param(self.adapter_enabled_param, False)
+            self.force_hold_pub.publish(Bool(data=False))
             if not self.ready_inputs():
                 return
             if not self.frame_consistency_ok():
@@ -512,6 +583,7 @@ class CZoneMissionManager:
                 self.mavros_state.mode == "OFFBOARD"
                 and self.mavros_state.armed
                 and self.altitude_reached()
+                and self.velocity_ready_for("TAKEOFF -> ADAPTER_HOLD")
             ):
                 rospy.set_param(self.adapter_enabled_param, True)
                 self.transition(self.ADAPTER_HOLD)
@@ -532,10 +604,13 @@ class CZoneMissionManager:
                     % (self.mavros_state.mode, self.mavros_state.armed)
                 )
                 return
+            if not self.monitor_velocity_or_hold(self.ADAPTER_HOLD):
+                return
             if (
                 self.adapter_active
                 and self.adapter_holding
                 and self.state_age() >= self.adapter_handover_time
+                and self.velocity_ready_for("ADAPTER_HOLD -> SEND_GOAL")
             ):
                 self.last_goal_publish_time = rospy.Time(0)
                 self.transition(self.SEND_GOAL)
@@ -558,6 +633,8 @@ class CZoneMissionManager:
                     % (self.mavros_state.mode, self.mavros_state.armed)
                 )
                 return
+            if not self.monitor_velocity_or_hold(self.SEND_GOAL):
+                return
             now = rospy.Time.now()
             if (
                 self.last_goal_publish_time == rospy.Time(0)
@@ -574,6 +651,8 @@ class CZoneMissionManager:
         if self.state == self.EGO_FLIGHT:
             if self.adapter_fault:
                 self.fail("position_cmd_adapter fault")
+                return
+            if not self.monitor_velocity_or_hold(self.EGO_FLIGHT):
                 return
             if self.mavros_state.mode != "OFFBOARD" or not self.mavros_state.armed:
                 self.fail(
@@ -602,8 +681,19 @@ class CZoneMissionManager:
                 self.fail("EGO goal timeout")
             return
 
+        if self.state == self.SENSOR_FAULT_HOLD:
+            rospy.set_param(self.adapter_enabled_param, True)
+            self.force_hold_pub.publish(Bool(data=True))
+            rospy.logerr_throttle(
+                2.0,
+                "C mission SENSOR_FAULT_HOLD: %s; switch RC mode to take over",
+                self.failure_reason,
+            )
+            return
+
         if self.state == self.LAND:
             rospy.set_param(self.adapter_enabled_param, False)
+            self.force_hold_pub.publish(Bool(data=False))
             if self.mavros_state.mode == "AUTO.LAND":
                 if not self.mavros_state.armed:
                     rospy.logwarn("C mission land complete: disarmed")

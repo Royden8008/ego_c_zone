@@ -76,6 +76,7 @@ fi
 
 required_topics=(
   /Odometry
+  /Odometry_velocity_valid
   /cloud_registered
   /mavros/local_position/odom
 )
@@ -93,12 +94,15 @@ done
 
 topics=(
   /Odometry
+  /Odometry_velocity_valid
   /cloud_registered
   /mavros/local_position/odom
   /mavros/local_position/pose
   /mavros/local_position/velocity_local
   /mavros/vision_pose/pose
   /mavros/odometry/in
+  /mavros/odometry/out
+  /mavros/estimator_status
   /mavros/imu/data
   /mavros/state
   /mavros/setpoint_raw/local
@@ -118,6 +122,10 @@ topics=(
   /position_cmd_adapter/active
   /position_cmd_adapter/holding
   /position_cmd_adapter/fault
+  /position_cmd_adapter/force_hold
+  /fast_lio_mavros_bridge/status
+  /fast_lio_mavros_bridge/vision_pose_candidate
+  /fast_lio_mavros_bridge/odometry_candidate
   /c_zone_tracking_monitor/diagnostics
   /body_frame/path
   /path

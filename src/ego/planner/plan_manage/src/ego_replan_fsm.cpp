@@ -10,6 +10,9 @@ namespace ego_planner
     exec_state_ = FSM_EXEC_STATE::INIT;
     have_target_ = false;
     have_odom_ = false;
+    have_valid_velocity_ = false;
+    emergency_stop_ready_since_ = ros::Time(0);
+    odom_vel_.setZero();
     have_recv_pre_agent_ = false;
 
     /*  fsm param  */
@@ -21,6 +24,10 @@ namespace ego_planner
     nh.param("fsm/emergency_time", emergency_time_, 1.0);
     nh.param("fsm/realworld_experiment", flag_realworld_experiment_, false);
     nh.param("fsm/fail_safe", enable_fail_safe_, true);
+    nh.param("fsm/require_velocity_valid", require_velocity_valid_, false);
+    nh.param("fsm/velocity_timeout", velocity_timeout_, 0.3);
+    nh.param("fsm/emergency_stop_speed_threshold", emergency_stop_speed_threshold_, 0.1);
+    nh.param("fsm/emergency_stop_settle_time", emergency_stop_settle_time_, 0.5);
 
     have_trigger_ = !flag_realworld_experiment_;
 
@@ -158,6 +165,12 @@ namespace ego_planner
 
   void EGOReplanFSM::planNextWaypoint(const Eigen::Vector3d next_wp)
   {
+    if (!velocityStateValid(ros::Time::now()))
+    {
+      ROS_ERROR_THROTTLE(1.0, "Refusing a new EGO trajectory: odometry velocity is invalid or stale.");
+      return;
+    }
+
     bool success = false;
     success = planner_manager_->planGlobalTraj(odom_pos_, odom_vel_, Eigen::Vector3d::Zero(), next_wp, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
 
@@ -225,13 +238,33 @@ namespace ego_planner
 
   void EGOReplanFSM::odometryCallback(const nav_msgs::OdometryConstPtr &msg)
   {
+    if (!std::isfinite(msg->pose.pose.position.x) ||
+        !std::isfinite(msg->pose.pose.position.y) ||
+        !std::isfinite(msg->pose.pose.position.z))
+    {
+      ROS_ERROR_THROTTLE(1.0, "Rejecting non-finite EGO odometry position.");
+      return;
+    }
+
     odom_pos_(0) = msg->pose.pose.position.x;
     odom_pos_(1) = msg->pose.pose.position.y;
     odom_pos_(2) = msg->pose.pose.position.z;
 
-    odom_vel_(0) = msg->twist.twist.linear.x;
-    odom_vel_(1) = msg->twist.twist.linear.y;
-    odom_vel_(2) = msg->twist.twist.linear.z;
+    if (std::isfinite(msg->twist.twist.linear.x) &&
+        std::isfinite(msg->twist.twist.linear.y) &&
+        std::isfinite(msg->twist.twist.linear.z))
+    {
+      odom_vel_(0) = msg->twist.twist.linear.x;
+      odom_vel_(1) = msg->twist.twist.linear.y;
+      odom_vel_(2) = msg->twist.twist.linear.z;
+      odom_velocity_stamp_ = msg->header.stamp;
+      have_valid_velocity_ = true;
+    }
+    else
+    {
+      have_valid_velocity_ = false;
+      ROS_ERROR_THROTTLE(1.0, "EGO odometry contains invalid velocity; preserving pose but rejecting velocity.");
+    }
 
     //odom_acc_ = estimateAcc( msg );
 
@@ -241,6 +274,16 @@ namespace ego_planner
     odom_orient_.z() = msg->pose.pose.orientation.z;
 
     have_odom_ = true;
+  }
+
+  bool EGOReplanFSM::velocityStateValid(const ros::Time &now) const
+  {
+    if (!require_velocity_valid_)
+      return true;
+    if (!have_valid_velocity_ || !odom_vel_.allFinite() || odom_velocity_stamp_.isZero())
+      return false;
+    const double age = (now - odom_velocity_stamp_).toSec();
+    return age >= -0.05 && age <= velocity_timeout_;
   }
 
   void EGOReplanFSM::BroadcastBsplineCallback(const traj_utils::BsplinePtr &msg)
@@ -414,6 +457,8 @@ namespace ego_planner
     static string state_str[8] = {"INIT", "WAIT_TARGET", "GEN_NEW_TRAJ", "REPLAN_TRAJ", "EXEC_TRAJ", "EMERGENCY_STOP", "SEQUENTIAL_START"};
     int pre_s = int(exec_state_);
     exec_state_ = new_state;
+    if (new_state != EMERGENCY_STOP)
+      emergency_stop_ready_since_ = ros::Time(0);
     cout << "[" + pos_call + "]: from " + state_str[pre_s] + " to " + state_str[int(new_state)] << endl;
   }
 
@@ -482,7 +527,7 @@ namespace ego_planner
       // cout << "id=" << planner_manager_->pp_.drone_id << " have_recv_pre_agent_=" << have_recv_pre_agent_ << endl;
       if (planner_manager_->pp_.drone_id <= 0 || (planner_manager_->pp_.drone_id >= 1 && have_recv_pre_agent_))
       {
-        if (have_odom_ && have_target_ && have_trigger_)
+        if (have_odom_ && have_target_ && have_trigger_ && velocityStateValid(ros::Time::now()))
         {
           bool success = planFromGlobalTraj(10); // zx-todo
           if (success)
@@ -508,6 +553,12 @@ namespace ego_planner
 
     case GEN_NEW_TRAJ:
     {
+
+      if (!velocityStateValid(ros::Time::now()))
+      {
+        ROS_ERROR_THROTTLE(1.0, "Waiting for fresh valid velocity before generating a new trajectory.");
+        break;
+      }
 
       // Eigen::Vector3d rot_x = odom_orient_.toRotationMatrix().block(0, 0, 3, 1);
       // start_yaw_(0)         = atan2(rot_x(1), rot_x(0));
@@ -600,8 +651,21 @@ namespace ego_planner
       }
       else
       {
-        if (enable_fail_safe_ && odom_vel_.norm() < 0.1)
-          changeFSMExecState(GEN_NEW_TRAJ, "FSM");
+        const ros::Time now = ros::Time::now();
+        if (enable_fail_safe_ && velocityStateValid(now) &&
+            odom_vel_.norm() < emergency_stop_speed_threshold_)
+        {
+          if (emergency_stop_ready_since_.isZero())
+            emergency_stop_ready_since_ = now;
+          else if ((now - emergency_stop_ready_since_).toSec() >= emergency_stop_settle_time_)
+            changeFSMExecState(GEN_NEW_TRAJ, "FSM");
+        }
+        else
+        {
+          emergency_stop_ready_since_ = ros::Time(0);
+          if (!velocityStateValid(now))
+            ROS_ERROR_THROTTLE(1.0, "EMERGENCY_STOP cannot recover: velocity is invalid or stale.");
+        }
       }
 
       flag_escape_emergency_ = false;
@@ -618,6 +682,8 @@ namespace ego_planner
 
   bool EGOReplanFSM::planFromGlobalTraj(const int trial_times /*=1*/) //zx-todo
   {
+    if (!velocityStateValid(ros::Time::now()))
+      return false;
     start_pt_ = odom_pos_;
     start_vel_ = odom_vel_;
     start_acc_.setZero();

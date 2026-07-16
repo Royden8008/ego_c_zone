@@ -79,6 +79,10 @@
     <param name="fsm/emergency_time" value="1.0" type="double"/> <!-- 重要：预计碰撞时间小于该值时触发紧急处理，单位 s。 -->
     <param name="fsm/realworld_experiment" value="true"/> <!-- 实机模式开关。 -->
     <param name="fsm/fail_safe" value="true"/> <!-- 重要：规划异常时启用安全处理。 -->
+    <param name="fsm/require_velocity_valid" value="true" type="bool"/> <!-- 重要：C 区必须收到新鲜的有效速度。 -->
+    <param name="fsm/velocity_timeout" value="0.3" type="double"/> <!-- 重要：有效速度超过该时间未更新即视为失效。 -->
+    <param name="fsm/emergency_stop_speed_threshold" value="0.1" type="double"/> <!-- 重要：紧急状态判定停稳的速度阈值。 -->
+    <param name="fsm/emergency_stop_settle_time" value="0.5" type="double"/> <!-- 重要：低速连续满足该时长才允许恢复规划。 -->
     <param name="fsm/manual_target_z" value="$(arg manual_target_z)" type="double"/> <!-- 重要：flight_type=1 时采用的目标高度。 -->
 
     <!-- 以下航点仅供 flight_type=2 使用。 -->

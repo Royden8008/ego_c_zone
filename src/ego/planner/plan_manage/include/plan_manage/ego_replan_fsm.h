@@ -63,6 +63,8 @@ namespace ego_planner
     double emergency_time_;
     bool flag_realworld_experiment_;
     bool enable_fail_safe_;
+    bool require_velocity_valid_;
+    double velocity_timeout_, emergency_stop_speed_threshold_, emergency_stop_settle_time_;
 
     /* planning data */
     bool have_trigger_, have_target_, have_odom_, have_new_target_, have_recv_pre_agent_;
@@ -71,6 +73,8 @@ namespace ego_planner
 
     Eigen::Vector3d odom_pos_, odom_vel_, odom_acc_; // odometry state
     Eigen::Quaterniond odom_orient_;
+    ros::Time odom_velocity_stamp_, emergency_stop_ready_since_;
+    bool have_valid_velocity_;
 
     Eigen::Vector3d init_pt_, start_pt_, start_vel_, start_acc_, start_yaw_; // start state
     Eigen::Vector3d end_pt_, end_vel_;                                       // goal state
@@ -111,6 +115,7 @@ namespace ego_planner
     void BroadcastBsplineCallback(const traj_utils::BsplinePtr &msg);
 
     bool checkCollision();
+    bool velocityStateValid(const ros::Time &now) const;
     void publishSwarmTrajs(bool startup_pub);
 
   public:

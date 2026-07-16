@@ -128,7 +128,10 @@
 
 ```bash
 cd /home/cwkj/ego_ws_liuxin
-./start_hardware_bringup.sh
+./start_hardware_bringup.sh px4_input_mode:=legacy
+
+cd /home/cwkj/ego_ws_liuxin
+./start_hardware_bringup.sh px4_input_mode:=odometry_pose_velocity px4_output_enabled:=true body_to_base_verified:=true body_to_base_qx:=0 body_to_base_qy:=0 body_to_base_qz:=0 body_to_base_qw:=1
 ```
 然后如有需要请录包：
 cd /home/cwkj/ego_ws_liuxin
@@ -140,6 +143,7 @@ cd /home/cwkj/ego_ws_liuxin
 cd /home/cwkj/ego_ws_liuxin
 ./run_c_zone_mission.sh
 ```
+./run_c_zone_mission.sh goal_dx:=0.5 max_vel:=0.15 max_acc:=0.15
 
 ##回放查看
 
@@ -217,7 +221,7 @@ rostopic echo /position_cmd_adapter/fault
 
 ## 2026-07-15：补全 EGO 速度和只读跟踪诊断
 
-- FAST-LIO 现在把 `state_point.vel` 写入 `/Odometry.twist.twist.linear`，坐标语义与 `/Odometry.pose` 一致，供 EGO 使用。EKF 初始化前、非有限值、速度超过 `5.0m/s` 或单次跳变超过 `1.0m/s` 时输出零并报警；持续异常超过 `0.5s` 后重新建立速度基准。
+- FAST-LIO 现在把 `state_point.vel` 写入 `/Odometry.twist.twist.linear`，坐标语义与 `/Odometry.pose` 一致，供 EGO 使用。
 - 此改动没有把外部速度送入 PX4；PX4 速度融合仍需结合 ULog 单独确认，不能把本次改动当作 PX4 EKF 修复。
 - 一键任务默认启动 `c_zone_tracking_monitor`，输出 `/c_zone_tracking_monitor/diagnostics`。记录规划位置误差、沿轨迹超前/滞后、横向误差、膨胀障碍距离和 setpoint 跟踪误差。
 - 诊断节点只读取并记录数据，不发布控制指令，不会自动悬停。`phase/along` 为正表示实际位置沿轨迹超前。
@@ -231,3 +235,38 @@ rostopic echo /c_zone_tracking_monitor/diagnostics
 ```
 
 雷达静止时速度应接近零；手持沿 world 各轴移动时，速度方向和数量级应与 RViz 轨迹一致。未完成这项检查前，不应直接依赖新速度进行实飞。
+
+## 2026-07-16：速度有效性与 PX4 ODOMETRY 分阶段接入
+
+- FAST-LIO 速度无效时继续发布位姿，但同一帧 `/Odometry.twist.linear` 写 `NaN`，不再伪装成零速。位姿、速度、协方差和时间戳由一条消息原子传递；`/Odometry_velocity_valid` 仅用于诊断，不参与 EGO 或定位桥控制判断。
+- C 区 EGO 初次规划和紧急恢复要求 `/Odometry` 速度有限且新鲜；紧急恢复还要求速度低于 `0.1m/s` 连续 `0.5s`。
+- 任务总控会在起飞接管前检查速度，并在 `ADAPTER_HOLD`、`SEND_GOAL`、`EGO_FLIGHT` 三个状态持续监控。任一状态连续失效 `0.5s` 后进入 `SENSOR_FAULT_HOLD`；即使 EGO 目标已经发布但总控仍在 `SEND_GOAL` 预等待，也不会漏掉故障。
+- adapter 只用新鲜、有限、四元数有效且高度在允许范围内的 MAVROS odom 捕获实际悬停点。捕获失败时保持最后一个已验证 setpoint 并上报 fault，不主动恢复旧轨迹。
+- 新桥位于 `ring_gate_controller/fast_lio_mavros_bridge.py`。默认硬件启动仍为 `px4_input_mode:=legacy`，不会改变 S2 原定位链路或 PX4 参数。
+- 新桥模式：`vision_pose`、`odometry_pose_only`、`odometry_pose_velocity`。只有额外设置 `px4_output_enabled:=true` 才向 MAVROS 发布；否则只输出候选话题供检查。
+- ODOMETRY 输出固定为 `frame_id=odom`、`child_frame_id=base_link`；FAST-LIO 世界 ENU 速度按显式 `body -> base_link` 外参旋转为机体速度，速度方差下限为 `0.01 (m/s)^2`。速度无效时位姿继续发送，速度为 `NaN`。
+- 现有 bag 中没有 `body -> base_link` TF，不能证明两者轴向一致。实际写入 `/mavros/odometry/out` 前必须填写 `body_to_base_q*` 并设置 `body_to_base_verified:=true`；未验证时新桥拒绝启用 ODOMETRY 输出。shadow 候选模式不受此限制。
+- 代码不会自动修改 `EKF2_AID_MASK`、`EKF2_EV_DELAY` 或 IMU 优先级。旧桥回退命令始终是：
+
+```bash
+cd /home/cwkj/ego_ws_liuxin
+./start_hardware_bringup.sh px4_input_mode:=legacy
+```
+
+只观察新 ODOMETRY 候选、不输入 PX4：
+
+```bash
+./start_hardware_bringup.sh \
+  px4_input_mode:=odometry_pose_velocity \
+  px4_output_enabled:=false
+```
+
+检查：
+
+```bash
+rostopic hz /Odometry_velocity_valid
+rostopic echo /fast_lio_mavros_bridge/status
+rostopic echo /fast_lio_mavros_bridge/odometry_candidate
+```
+
+候选消息中的 `twist` 应直接对应同一时间戳 `/Odometry` 的速度。启用真实 ODOMETRY 输出前还必须验证前、左、上三个方向以及 `body -> base_link` 外参；当前不能直接设置 `body_to_base_verified:=true` 跳过该检查。

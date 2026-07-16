@@ -109,15 +109,18 @@
     <param name="setpoint_topic" value="/mavros/setpoint_raw/local"/> <!-- adapter 输出给 PX4 OFFBOARD 的 local setpoint。 -->
     <param name="output_rate" value="30.0"/> <!-- adapter 发布 setpoint 的频率，必须持续高于 PX4 OFFBOARD 要求。 -->
     <param name="command_timeout" value="0.35"/> <!-- /position_cmd 超过该时间未更新就切 hold。 -->
+    <param name="odom_timeout" value="0.5"/> <!-- 强制悬停只接受该时间内收到的 MAVROS odom。 -->
     <param name="max_vel" value="$(arg max_vel)"/> <!-- adapter 内部限速，防止目标跳变过快。 -->
     <param name="max_acc" value="$(arg max_acc)"/> <!-- adapter 内部限加速度，让 setpoint 更平滑。 -->
     <param name="min_z" value="$(arg flight_z_min)"/> <!-- 与 EGO 规划最低高度一致，作为执行端最后保护。 -->
     <param name="max_z" value="$(arg max_z)"/> <!-- adapter 发布 setpoint 的最高 z，避免超过 C 区高度限制。 -->
+    <param name="hold_height_tolerance" value="0.05"/> <!-- 强制悬停捕获实际高度时允许的边界测量余量。 -->
     <param name="expected_frame" value="world"/> <!-- 期望 /position_cmd 的 frame_id，提醒检查 EGO world 与 MAVROS local 对齐。 -->
     <param name="initial_error_limit" value="1.5"/> <!-- 首个 EGO 指令与 MAVROS 当前位姿允许的最大距离差。 -->
     <param name="reject_large_initial_error" value="true"/> <!-- 初始误差过大时拒绝执行，防止坐标原点不一致直接飞走。 -->
     <param name="use_velocity_feedforward" value="true"/> <!-- 向 PX4 发送 adapter 限幅后的速度前馈；设 false 可退回纯位置控制。 -->
     <param name="use_accel_feedforward" value="false"/> <!-- 第一版不向 PX4 发送加速度前馈，避免推力/动态模型风险。 -->
+    <param name="force_hold_topic" value="/position_cmd_adapter/force_hold"/> <!-- 任务总控可强制锁定当前 MAVROS 实际位姿。 -->
   </node> <!-- position_cmd_adapter 节点结束。 -->
   <group if="$(arg start_tracking_monitor)"> <!-- 只读诊断节点，不修改 adapter、PX4 模式或 setpoint。 -->
     <node pkg="ego_bringup" name="c_zone_tracking_monitor" type="c_zone_tracking_monitor.py" output="screen">
