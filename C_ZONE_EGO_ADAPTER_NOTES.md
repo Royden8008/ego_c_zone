@@ -4,6 +4,8 @@
 
 ## 更新记录
 
+- 2026-07-17 15:10:31 CST：补充终点重定时最终结果日志；区分按静止边界估算的候选时长与经过优化、动力学检查后的最终 B 样条时长，并标记是否触发 feasibility 时间重分配。
+- 2026-07-17 14:38:07 CST：修复终点短 B 样条过慢。剩余轨迹不超过 `1.0m` 且终点速度为零时，按速度/加速度下限重新计算时间间隔；默认使用 `1.5` 倍安全时间，并保留原动力学可行性检查。
 - 2026-07-15 22:04:58 CST：FAST-LIO `/Odometry` 补全世界坐标速度并增加异常/跳变拒绝；新增只读跟踪诊断节点和对应录包话题，不触发悬停，也不把速度送入 PX4。
 - 2026-07-15 21:42:15 CST：新增 `run_c_zone_mission.sh`，启动 C 区任务时用 `tee` 将完整终端输出按时间戳保存到 `flight_logs/`，同时保留实时终端显示和 launch 参数透传。
 - 2026-07-15 16:32:47 CST：统一 C 区高度语义为本地绝对高度。mission 起飞、EGO 目标、规划高度带和 adapter 均直接使用 `z` 值；默认巡航 `z=1.35m`，不再叠加初始高度。MAVROS/EGO 初始 `|z|` 任一超过 `0.15m` 时拒绝启动。
@@ -127,9 +129,11 @@
 硬件链路仍需先启动：
 
 ```bash
+这是原始版本：
 cd /home/cwkj/ego_ws_liuxin
 ./start_hardware_bringup.sh px4_input_mode:=legacy
 
+这是加入外部速度融合的版本：
 cd /home/cwkj/ego_ws_liuxin
 ./start_hardware_bringup.sh px4_input_mode:=odometry_pose_velocity px4_output_enabled:=true body_to_base_verified:=true body_to_base_qx:=0 body_to_base_qy:=0 body_to_base_qz:=0 body_to_base_qw:=1
 ```
@@ -143,6 +147,7 @@ cd /home/cwkj/ego_ws_liuxin
 cd /home/cwkj/ego_ws_liuxin
 ./run_c_zone_mission.sh
 ```
+简单测试：
 ./run_c_zone_mission.sh goal_dx:=0.5 max_vel:=0.15 max_acc:=0.15
 
 ##回放查看
@@ -150,18 +155,23 @@ cd /home/cwkj/ego_ws_liuxin
   回放时不要连接、解锁无人机，也不要启动一键 mission。
   roscore
   另一个终端：
+  source /home/cwkj/ego_ws_liuxin/devel/setup.bash
   rosparam set /use_sim_time true
-  rviz，然后choose rviz的config
-  再开一个终端：
-rosbag play /home/cwkj/ego_ws_liuxin/rosbags/c_zone_时间.bag --clock --pause
+  rosbag play /home/cwkj/ego_ws_liuxin/rosbags/c_zone_时间.bag --clock --pause
 
 ### 再开个终端：连接坐标系
-  source /home/cwkj/ego_ws_liuxin/devel/setup.bash
+source /home/cwkj/ego_ws_liuxin/devel/setup.bash
   rosrun tf2_ros static_transform_publisher \
-    0 0 0 0 0 0 1 \
-    camera_init world
+    0 0 0 0 0 0 1 camera_init world \
+    __name:=tf_camera_world &
+  rosrun tf2_ros static_transform_publisher \
+    0 0 0 0 0 0 1 world map \
+    __name:=tf_world_map &
+  rosrun tf2_ros static_transform_publisher \
+    0 0 0 0 0 0 1 world odom \
+    __name:=tf_world_odom &
+  rviz
 
-  这个终端需要一直保持运行。
 
   RViz 的 Fixed Frame 设置为：  camera_init
   添加这些显示：
@@ -170,17 +180,6 @@ rosbag play /home/cwkj/ego_ws_liuxin/rosbags/c_zone_时间.bag --clock --pause
   - Marker → /drone_0_ego_planner_node/optimal_list：EGO当前规划路线。
   - Marker → /drone_0_ego_planner_node/goal_point：目标点。
 
-默认流程：
-
-```text
-WAIT_READY
--> TAKEOFF
--> ADAPTER_HOLD
--> SEND_GOAL
--> EGO_FLIGHT
--> LAND
--> DONE
-```
 
 关键参数：
 
@@ -270,3 +269,11 @@ rostopic echo /fast_lio_mavros_bridge/odometry_candidate
 ```
 
 候选消息中的 `twist` 应直接对应同一时间戳 `/Odometry` 的速度。启用真实 ODOMETRY 输出前还必须验证前、左、上三个方向以及 `body -> base_link` 外参；当前不能直接设置 `body_to_base_verified:=true` 跳过该检查。
+
+## 2026-07-17：终点短 B 样条重定时
+
+- 原逻辑接近终点时会缩小空间点距以保证至少 7 个采样点，但仍保留固定时间间隔；本次 `0.62m` 末段因此被分配约 `14s`。
+- 新逻辑仅在短路径、零终点速度时缩短时间间隔，默认参数为 `manager/terminal_retime_distance=1.0m`、`manager/terminal_time_scale=1.5`。
+- `Terminal B-spline retime` 输出按静止起止边界估算的候选时间，不代表最终结果；实际重规划起点可能带速度和加速度。
+- 轨迹仍经过原速度/加速度可行性检查；若时间过短会自动延长。成功后 `Terminal B-spline final` 会输出最终时长、最终时间间隔及 `feasibility_reallocated` 状态。
+- 隔离回放 `c_zone_20260716_200134.bag` 已实际命中重定时分支：`0.91m` 至 `0.56m` 的四次末段重规划最终时长约为 `6.82s` 至 `5.05s`，均 `refine_success=1`，且未触发二次可行性延长。

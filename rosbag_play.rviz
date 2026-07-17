@@ -9,7 +9,8 @@ Panels:
         - /PointCloud21
         - /PointCloud22
         - /Marker1
-        - /Marker2
+        - /Odometry1
+        - /Odometry2
       Splitter Ratio: 0.3432055711746216
     Tree Height: 719
   - Class: rviz/Selection
@@ -154,13 +155,56 @@ Visualization Manager:
       Topic: /Odometry
       Unreliable: false
       Value: true
-    - Class: rviz/Marker
+    - Alpha: 1
+      Axes Length: 1
+      Axes Radius: 0.10000000149011612
+      Class: rviz/Pose
+      Color: 255; 25; 0
       Enabled: true
-      Marker Topic: /drone_0_ego_planner_node/init_list
-      Name: Marker
-      Namespaces:
-        "": true
-      Queue Size: 100
+      Head Length: 0.30000001192092896
+      Head Radius: 0.10000000149011612
+      Name: Pose
+      Queue Size: 10
+      Shaft Length: 1
+      Shaft Radius: 0.05000000074505806
+      Shape: Arrow
+      Topic: /move_base_simple/goal
+      Unreliable: false
+      Value: true
+    - Angle Tolerance: 0.10000000149011612
+      Class: rviz/Odometry
+      Covariance:
+        Orientation:
+          Alpha: 0.5
+          Color: 255; 255; 127
+          Color Style: Unique
+          Frame: Local
+          Offset: 1
+          Scale: 1
+          Value: true
+        Position:
+          Alpha: 0.30000001192092896
+          Color: 204; 51; 204
+          Scale: 1
+          Value: true
+        Value: true
+      Enabled: true
+      Keep: 100
+      Name: Odometry
+      Position Tolerance: 0.10000000149011612
+      Queue Size: 10
+      Shape:
+        Alpha: 1
+        Axes Length: 1
+        Axes Radius: 0.10000000149011612
+        Color: 255; 25; 0
+        Head Length: 0.30000001192092896
+        Head Radius: 0.10000000149011612
+        Shaft Length: 1
+        Shaft Radius: 0.05000000074505806
+        Value: Arrow
+      Topic: /mavros/local_position/odom
+      Unreliable: false
       Value: true
   Enabled: true
   Global Options:
@@ -190,7 +234,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz/Orbit
-      Distance: 6.378544330596924
+      Distance: 3.540799617767334
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
@@ -198,17 +242,17 @@ Visualization Manager:
         Value: false
       Field of View: 0.7853981852531433
       Focal Point:
-        X: 1.8702667951583862
-        Y: -0.6833586096763611
-        Z: 0.8921853303909302
+        X: 3.741428852081299
+        Y: -0.42663320899009705
+        Z: 2.794914722442627
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 0.714796781539917
+      Pitch: 0.8897969126701355
       Target Frame: <Fixed Frame>
-      Yaw: 3.72040057182312
+      Yaw: 3.553574323654175
     Saved: ~
 Window Geometry:
   Displays:

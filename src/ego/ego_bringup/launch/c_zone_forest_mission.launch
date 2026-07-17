@@ -34,7 +34,7 @@
   <arg name="takeoff_settle_time" default="0.5"/> <!-- 高度和垂直速度连续稳定多久才允许接管，单位 s。 -->
   <arg name="takeoff_vertical_speed_max" default="0.15"/> <!-- 接管时允许的最大垂直速度绝对值，单位 m/s。 -->
   <arg name="initial_z_abs_limit" default="0.15"/> <!-- 绝对高度模式允许的起飞前 z 绝对值上限，单位 m。 -->
-  <arg name="goal_tolerance" default="0.15"/> <!-- 常用。判断到达目标的水平距离容差，单位 m。 -->
+  <arg name="goal_tolerance" default="0.1"/> <!-- 常用。判断到达目标的水平距离容差，单位 m。 -->
   <arg name="goal_z_tolerance" default="0.15"/> <!-- 判断到达目标的高度误差容差，单位 m。 -->
   <arg name="goal_settle" default="1.0"/> <!-- 常用。连续处于目标容差内多久才确认到达，单位 s。 -->
   <arg name="goal_timeout" default="90.0"/> <!-- EGO 穿森林阶段允许的最长时间，单位 s。 -->

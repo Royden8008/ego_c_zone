@@ -151,6 +151,8 @@
     <param name="manager/control_points_distance" value="0.4" type="double"/> <!-- 重要：B 样条控制点参考间距；会影响时间间隔和优化规模。 -->
     <param name="manager/feasibility_tolerance" value="0.05" type="double"/> <!-- 动力学可行性检查的允许余量。 -->
     <param name="manager/planning_horizon" value="$(arg planning_horizon)" type="double"/> <!-- 重要：轨迹管理器规划距离。 -->
+    <param name="manager/terminal_retime_distance" value="1.0" type="double"/> <!-- 重要：剩余短轨迹不超过该距离且终点速度为零时，重新分配 B 样条时间。 -->
+    <param name="manager/terminal_time_scale" value="1.5" type="double"/> <!-- 重要：终点短轨迹相对理论最短时间的安全倍率；最终仍执行速度/加速度可行性检查。 -->
     <param name="manager/use_distinctive_trajs" value="$(arg use_distinctive_trajs)" type="bool"/> <!-- 重要：启用不同绕障方向的候选轨迹。 -->
     <param name="manager/drone_id" value="$(arg drone_id)"/> <!-- 单机为 0。 -->
 

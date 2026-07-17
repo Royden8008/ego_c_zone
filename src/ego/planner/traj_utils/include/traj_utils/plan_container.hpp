@@ -195,6 +195,8 @@ namespace ego_planner
     double ctrl_pt_dist;                  // distance between adjacient B-spline control points
     double feasibility_tolerance_;        // permitted ratio of vel/acc exceeding limits
     double planning_horizen_;
+    double terminal_retime_distance_;     // retime short terminal trajectories within this distance
+    double terminal_time_scale_;          // safety factor over the acceleration-limited minimum time
     bool use_distinctive_trajs;
     int drone_id; // single drone: drone_id <= -1, swarm: drone_id >= 0
 

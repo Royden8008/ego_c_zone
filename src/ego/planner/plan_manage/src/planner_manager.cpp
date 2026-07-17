@@ -22,6 +22,8 @@ namespace ego_planner
     nh.param("manager/feasibility_tolerance", pp_.feasibility_tolerance_, 0.0);
     nh.param("manager/control_points_distance", pp_.ctrl_pt_dist, -1.0);
     nh.param("manager/planning_horizon", pp_.planning_horizen_, 5.0);
+    nh.param("manager/terminal_retime_distance", pp_.terminal_retime_distance_, 1.0);
+    nh.param("manager/terminal_time_scale", pp_.terminal_time_scale_, 1.5);
     nh.param("manager/use_distinctive_trajs", pp_.use_distinctive_trajs, false);
     nh.param("manager/drone_id", pp_.drone_id, -1);
 
@@ -51,6 +53,9 @@ namespace ego_planner
                                         Eigen::Vector3d local_target_vel, bool flag_polyInit, bool flag_randomPolyTraj)
   {
     static int count = 0;
+    bool terminal_retime_applied = false;
+    double terminal_retime_nominal_duration = 0.0;
+    double terminal_retime_nominal_ts = 0.0;
     printf("\033[47;30m\n[drone %d replan %d]==============================================\033[0m\n", pp_.drone_id, count++);
  cout.precision(3);
  cout << "start: " << start_pt.transpose() << ", " << start_vel.transpose() << "\ngoal:" << local_target_pt.transpose() << ", " << local_target_vel.transpose()
@@ -202,6 +207,33 @@ namespace ego_planner
           point_set.push_back(local_target_pt);
         } while (point_set.size() < 7); // If the start point is very close to end point, this will help
 
+        const double short_path_length = max((start_pt - local_target_pt).norm(), pseudo_arc_length.back());
+        if (local_target_vel.norm() < 1e-3 &&
+            short_path_length <= pp_.terminal_retime_distance_ &&
+            pp_.max_vel_ > 0.0 && pp_.max_acc_ > 0.0 &&
+            pp_.terminal_time_scale_ >= 1.0 && point_set.size() > 1)
+        {
+          const double accel_distance = pp_.max_vel_ * pp_.max_vel_ / pp_.max_acc_;
+          const double minimum_time = short_path_length <= accel_distance
+                                          ? 2.0 * sqrt(short_path_length / pp_.max_acc_)
+                                          : 2.0 * pp_.max_vel_ / pp_.max_acc_ +
+                                                (short_path_length - accel_distance) / pp_.max_vel_;
+          const double target_duration = minimum_time * pp_.terminal_time_scale_;
+          const double retimed_ts = target_duration / static_cast<double>(point_set.size() - 1);
+
+          if (retimed_ts < ts)
+          {
+            ROS_WARN_STREAM("Terminal B-spline retime: path=" << short_path_length
+                            << "m samples=" << point_set.size()
+                            << " ts=" << ts << "s -> " << retimed_ts
+                            << "s nominal_duration=" << target_duration << "s");
+            ts = retimed_ts;
+            terminal_retime_applied = true;
+            terminal_retime_nominal_duration = target_duration;
+            terminal_retime_nominal_ts = retimed_ts;
+          }
+        }
+
         start_end_derivatives.push_back(local_data_.velocity_traj_.evaluateDeBoorT(t_cur));
         start_end_derivatives.push_back(local_target_vel);
         start_end_derivatives.push_back(local_data_.acceleration_traj_.evaluateDeBoorT(t_cur));
@@ -291,6 +323,7 @@ namespace ego_planner
 
     /*** STEP 3: REFINE(RE-ALLOCATE TIME) IF NECESSARY ***/
     // Note: Only adjust time in single drone mode. But we still allow drone_0 to adjust its time profile.
+    bool feasibility_time_reallocated = false;
     if (pp_.drone_id <= 0)
     {
 
@@ -298,6 +331,7 @@ namespace ego_planner
       bool flag_step_2_success = true;
       if (!pos.checkFeasibility(ratio, false))
       {
+        feasibility_time_reallocated = true;
         cout << "Need to reallocate time." << endl;
 
         Eigen::MatrixXd optimal_control_points;
@@ -327,6 +361,14 @@ namespace ego_planner
 
     // save planned results
     updateTrajInfo(pos, ros::Time::now());
+    if (terminal_retime_applied)
+    {
+      ROS_WARN_STREAM("Terminal B-spline final: nominal_duration=" << terminal_retime_nominal_duration
+                      << "s nominal_ts=" << terminal_retime_nominal_ts
+                      << "s final_duration=" << local_data_.duration_
+                      << "s final_ts=" << pos.getInterval()
+                      << "s feasibility_reallocated=" << (feasibility_time_reallocated ? "true" : "false"));
+    }
 
     static double sum_time = 0;
     static int count_success = 0;
