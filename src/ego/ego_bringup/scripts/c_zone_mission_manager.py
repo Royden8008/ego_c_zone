@@ -9,7 +9,7 @@ from mavros_msgs.msg import PositionTarget, State
 from mavros_msgs.srv import CommandBool, SetMode
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import PointCloud2
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Empty, String
 
 
 def yaw_from_quat(q):
@@ -50,6 +50,8 @@ class CZoneMissionManager:
             "~adapter_enabled_param", "/position_cmd_adapter/enabled")
         self.force_hold_topic = rospy.get_param(
             "~force_hold_topic", "/position_cmd_adapter/force_hold")
+        self.ego_stop_topic = rospy.get_param(
+            "~ego_stop_topic", "/drone_0_planning/stop")
 
         self.loop_rate = float(rospy.get_param("~loop_rate", 30.0))
         self.takeoff_delay = float(rospy.get_param("~takeoff_delay", 5.0))
@@ -130,6 +132,7 @@ class CZoneMissionManager:
         self.resolved_goal = None
         self.hold_pose = None
         self.failure_reason = ""
+        self.ego_stop_sent = False
 
         self.setpoint_pub = rospy.Publisher(
             self.setpoint_topic, PositionTarget, queue_size=20)
@@ -139,6 +142,8 @@ class CZoneMissionManager:
         self.failed_pub = rospy.Publisher("~failed", Bool, queue_size=1, latch=True)
         self.force_hold_pub = rospy.Publisher(
             self.force_hold_topic, Bool, queue_size=1, latch=True)
+        self.ego_stop_pub = rospy.Publisher(
+            self.ego_stop_topic, Empty, queue_size=1)
 
         rospy.Subscriber("/mavros/state", State, self.state_cb, queue_size=10)
         rospy.Subscriber(self.mavros_odom_topic, Odometry, self.mavros_odom_cb, queue_size=20)
@@ -168,7 +173,12 @@ class CZoneMissionManager:
         return bool(value)
 
     def state_cb(self, msg):
+        previous_mode = self.mavros_state.mode
         self.mavros_state = msg
+        if previous_mode == "OFFBOARD" and msg.mode != "OFFBOARD":
+            self.cancel_ego_target(
+                "PX4 mode exited OFFBOARD: %s" % (msg.mode or "UNKNOWN")
+            )
 
     def mavros_odom_cb(self, msg):
         self.mavros_odom = msg
@@ -256,7 +266,16 @@ class CZoneMissionManager:
         rospy.logwarn("c_zone_mission_manager: %s -> %s", self.state, new_state)
         self.state = new_state
         self.state_enter_time = rospy.Time.now()
+        if new_state in (self.LAND, self.DONE):
+            self.cancel_ego_target("mission entered %s" % new_state)
         self.publish_status()
+
+    def cancel_ego_target(self, reason):
+        if self.ego_stop_sent:
+            return
+        self.ego_stop_pub.publish(Empty())
+        self.ego_stop_sent = True
+        rospy.logwarn("C mission cancelled EGO target: %s", reason)
 
     def state_age(self):
         return (rospy.Time.now() - self.state_enter_time).to_sec()
@@ -613,6 +632,7 @@ class CZoneMissionManager:
                 and self.velocity_ready_for("ADAPTER_HOLD -> SEND_GOAL")
             ):
                 self.last_goal_publish_time = rospy.Time(0)
+                self.ego_stop_sent = False
                 self.transition(self.SEND_GOAL)
                 return
             if self.state_age() > self.adapter_handover_timeout:

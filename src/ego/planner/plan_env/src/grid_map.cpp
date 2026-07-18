@@ -17,6 +17,7 @@ void GridMap::initMap(ros::NodeHandle &nh)
   node_.param("grid_map/local_update_range_y", mp_.local_update_range_(1), -1.0);
   node_.param("grid_map/local_update_range_z", mp_.local_update_range_(2), -1.0);
   node_.param("grid_map/obstacles_inflation", mp_.obstacles_inflation_, -1.0);
+  node_.param("grid_map/use_cylindrical_inflation", mp_.use_cylindrical_inflation_, false);
   node_.param("grid_map/use_flight_z_limits", mp_.use_flight_z_limits_, false);
   node_.param("grid_map/flight_z_min", mp_.flight_z_min_, 0.0);
   node_.param("grid_map/flight_z_max", mp_.flight_z_max_, 0.0);
@@ -71,6 +72,9 @@ void GridMap::initMap(ros::NodeHandle &nh)
   cout << "min log: " << mp_.clamp_min_log_ << endl;
   cout << "max: " << mp_.clamp_max_log_ << endl;
   cout << "thresh log: " << mp_.min_occupancy_log_ << endl;
+  ROS_WARN_STREAM("Obstacle inflation shape: "
+                  << (mp_.use_cylindrical_inflation_ ? "cylindrical" : "box")
+                  << ", radius=" << mp_.obstacles_inflation_ << "m");
 
   for (int i = 0; i < 3; ++i)
     mp_.map_voxel_num_(i) = ceil(mp_.map_size_(i) / mp_.resolution_);
@@ -622,7 +626,8 @@ void GridMap::clearAndInflateLocalMap()
 
   int inf_step = ceil(mp_.obstacles_inflation_ / mp_.resolution_);
   // int inf_step_z = 1;
-  vector<Eigen::Vector3i> inf_pts(pow(2 * inf_step + 1, 3));
+  vector<Eigen::Vector3i> inf_pts;
+  inf_pts.reserve(pow(2 * inf_step + 1, 3));
   // inf_pts.resize(4 * inf_step + 3);
   Eigen::Vector3i inf_pt;
 
@@ -814,6 +819,11 @@ void GridMap::cloudCallback(const sensor_msgs::PointCloud2ConstPtr &img)
       /* inflate the point */
       for (int x = -inf_step; x <= inf_step; ++x)
         for (int y = -inf_step; y <= inf_step; ++y)
+        {
+          const double radial_distance = hypot(x, y) * mp_.resolution_;
+          if (mp_.use_cylindrical_inflation_ &&
+              radial_distance > mp_.obstacles_inflation_ + 1e-9)
+            continue;
           for (int z = -inf_step_z; z <= inf_step_z; ++z)
           {
 
@@ -838,6 +848,7 @@ void GridMap::cloudCallback(const sensor_msgs::PointCloud2ConstPtr &img)
 
             md_.occupancy_buffer_inflate_[idx_inf] = 1;
           }
+        }
     }
   }
 

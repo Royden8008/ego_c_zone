@@ -53,7 +53,7 @@ struct MappingParameters {
   double resolution_, resolution_inv_;
   double obstacles_inflation_;
   double flight_z_min_, flight_z_max_;
-  bool use_flight_z_limits_;
+  bool use_flight_z_limits_, use_cylindrical_inflation_;
   string frame_id_;
   int pose_type_;
 
@@ -387,32 +387,20 @@ inline void GridMap::indexToPos(const Eigen::Vector3i& id, Eigen::Vector3d& pos)
 }
 
 inline void GridMap::inflatePoint(const Eigen::Vector3i& pt, int step, vector<Eigen::Vector3i>& pts) {
-  int num = 0;
+  pts.clear();
+  pts.reserve(pow(2 * step + 1, 3));
+  const double radius_voxels = mp_.obstacles_inflation_ * mp_.resolution_inv_;
+  const double radius_sq = radius_voxels * radius_voxels;
 
-  /* ---------- + shape inflate ---------- */
-  // for (int x = -step; x <= step; ++x)
-  // {
-  //   if (x == 0)
-  //     continue;
-  //   pts[num++] = Eigen::Vector3i(pt(0) + x, pt(1), pt(2));
-  // }
-  // for (int y = -step; y <= step; ++y)
-  // {
-  //   if (y == 0)
-  //     continue;
-  //   pts[num++] = Eigen::Vector3i(pt(0), pt(1) + y, pt(2));
-  // }
-  // for (int z = -1; z <= 1; ++z)
-  // {
-  //   pts[num++] = Eigen::Vector3i(pt(0), pt(1), pt(2) + z);
-  // }
-
-  /* ---------- all inflate ---------- */
   for (int x = -step; x <= step; ++x)
     for (int y = -step; y <= step; ++y)
+    {
+      if (mp_.use_cylindrical_inflation_ && x * x + y * y > radius_sq + 1e-9)
+        continue;
       for (int z = -step; z <= step; ++z) {
-        pts[num++] = Eigen::Vector3i(pt(0) + x, pt(1) + y, pt(2) + z);
+        pts.emplace_back(pt(0) + x, pt(1) + y, pt(2) + z);
       }
+    }
 }
 
 inline double GridMap::getResolution() { return mp_.resolution_; }

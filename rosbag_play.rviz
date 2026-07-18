@@ -117,7 +117,7 @@ Visualization Manager:
       Marker Topic: /drone_0_ego_planner_node/optimal_list
       Name: Marker
       Namespaces:
-        "": true
+        {}
       Queue Size: 100
       Value: true
     - Angle Tolerance: 0.10000000149011612
@@ -234,7 +234,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz/Orbit
-      Distance: 3.540799617767334
+      Distance: 10.528913497924805
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
@@ -242,17 +242,17 @@ Visualization Manager:
         Value: false
       Field of View: 0.7853981852531433
       Focal Point:
-        X: 3.741428852081299
-        Y: -0.42663320899009705
-        Z: 2.794914722442627
+        X: 2.093749761581421
+        Y: -0.5388718247413635
+        Z: 1.9062176942825317
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 0.8897969126701355
+      Pitch: 1.3297964334487915
       Target Frame: <Fixed Frame>
-      Yaw: 3.553574323654175
+      Yaw: 3.2285714149475098
     Saved: ~
 Window Geometry:
   Displays:

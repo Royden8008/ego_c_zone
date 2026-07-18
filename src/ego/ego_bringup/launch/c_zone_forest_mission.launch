@@ -14,10 +14,11 @@
   <arg name="cruise_z" default="1.35"/> <!-- 本地坐标系绝对起飞/巡航高度，要求起飞前 z 接近 0，单位 m。 -->
   <arg name="flight_z_min" default="1.15"/> <!-- EGO 规划和 adapter 共同使用的最低飞行高度，单位 m。 -->
   <arg name="max_z" default="1.5"/> <!-- EGO 规划和 adapter 共同使用的最高飞行高度，单位 m。 -->
-  <arg name="max_vel" default="0.3"/> <!-- EGO 规划及 adapter 限制的最大速度，单位 m/s。 -->
-  <arg name="max_acc" default="0.2"/> <!-- EGO 规划及 adapter 限制的最大加速度，单位 m/s^2。 -->
+  <arg name="max_vel" default="0.5"/> <!-- EGO 规划及 adapter 限制的最大速度，单位 m/s。 -->
+  <arg name="max_acc" default="0.3"/> <!-- EGO 规划及 adapter 限制的最大加速度，单位 m/s^2。 -->
   <arg name="planning_horizon" default="5.0"/> <!-- 常用，EGO 每次向前规划的距离，需要小于有效点云感知距离，单位 m。 -->
-  <arg name="obstacles_inflation" default="0.3"/> <!-- 障碍物膨胀半径，越大越保守，单位 m。 -->
+  <arg name="obstacles_inflation" default="0.32"/> <!-- 障碍物膨胀半径，越大越保守，单位 m。 -->
+  <arg name="use_cylindrical_inflation" default="true"/> <!-- C 区默认使用 XY 圆形、Z 向柱状膨胀。 -->
 
   <arg name="goal_mode" default="relative"/> <!-- relative=相对起飞位姿；absolute=直接使用 EGO world 坐标。 -->
   <arg name="goal_dx" default="5.0"/> <!-- relative 模式：沿起飞时机头前方的目标偏移，单位 m。 -->
@@ -69,6 +70,7 @@
     <arg name="max_acc" value="$(arg max_acc)"/> <!-- 传入规划和 adapter 最大加速度。 -->
     <arg name="planning_horizon" value="$(arg planning_horizon)"/> <!-- 传入 EGO 规划视距。 -->
     <arg name="obstacles_inflation" value="$(arg obstacles_inflation)"/> <!-- 传入障碍物膨胀半径。 -->
+    <arg name="use_cylindrical_inflation" value="$(arg use_cylindrical_inflation)"/> <!-- 传入膨胀形状开关。 -->
     <arg name="publish_terminal_hold" value="$(arg publish_terminal_hold)"/> <!-- 开启 C 区终点命令持续发布。 -->
     <arg name="start_tracking_monitor" value="$(arg start_tracking_monitor)"/> <!-- 启动只读跟踪误差监测。 -->
     <arg name="adapter_enabled" value="false"/> <!-- adapter 初始关闭，由任务总控在目标发送阶段开启。 -->
@@ -84,6 +86,7 @@
     <param name="setpoint_topic" value="/mavros/setpoint_raw/local"/> <!-- 起飞、悬停及 adapter 输出共用的 PX4 setpoint 话题。 -->
     <param name="adapter_enabled_param" value="/position_cmd_adapter/enabled"/> <!-- 总控通过该参数切换 adapter 控制权。 -->
     <param name="force_hold_topic" value="/position_cmd_adapter/force_hold"/> <!-- 速度故障时要求 adapter 锁定 MAVROS 实际位姿。 -->
+    <param name="ego_stop_topic" value="/drone_$(arg drone_id)_planning/stop"/> <!-- LAND/DONE 或退出 OFFBOARD 时显式取消 EGO。 -->
     <param name="cruise_z" value="$(arg cruise_z)" type="double"/> <!-- 传入起飞和巡航高度。 -->
     <param name="flight_z_min" value="$(arg flight_z_min)" type="double"/> <!-- 传入 EGO 规划最低高度，用于计算接管安全余量。 -->
     <param name="flight_z_max" value="$(arg max_z)" type="double"/> <!-- 传入 EGO 规划最高高度，用于限制接管高度。 -->

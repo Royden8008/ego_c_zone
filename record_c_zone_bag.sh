@@ -109,6 +109,7 @@ topics=(
   /move_base_simple/goal
   /position_cmd
   /drone_0_planning/bspline
+  /drone_0_planning/stop
   /drone_0_ego_planner_node/goal_point
   /drone_0_ego_planner_node/global_list
   /drone_0_ego_planner_node/init_list

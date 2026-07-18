@@ -15,6 +15,7 @@ double vel_gain[3] = {0, 0, 0};
 using ego_planner::UniformBspline;
 
 bool receive_traj_ = false;
+bool stopped_ = false;
 vector<UniformBspline> traj_;
 double traj_duration_;
 ros::Time start_time_;
@@ -28,6 +29,13 @@ bool terminal_hold_logged_ = false;
 
 void bsplineCallback(traj_utils::BsplineConstPtr msg)
 {
+  if (stopped_)
+  {
+    ROS_WARN_THROTTLE(1.0, "[Traj server]: ignoring B-spline id=%ld after stop latch.",
+                      static_cast<long>(msg->traj_id));
+    return;
+  }
+
   // parse pos traj
 
   Eigen::MatrixXd pos_pts(3, msg->pos_pts.size());
@@ -69,6 +77,15 @@ void bsplineCallback(traj_utils::BsplineConstPtr msg)
 
   receive_traj_ = true;
   terminal_hold_logged_ = false;
+}
+
+void stopCallback(const std_msgs::EmptyConstPtr &)
+{
+  stopped_ = true;
+  receive_traj_ = false;
+  traj_.clear();
+  terminal_hold_logged_ = false;
+  ROS_WARN("[Traj server]: EGO stop latched; trajectory output remains stopped until node restart.");
 }
 
 std::pair<double, double> calculate_yaw(double t_cur, Eigen::Vector3d &pos, ros::Time &time_now, ros::Time &time_last)
@@ -246,6 +263,7 @@ int main(int argc, char **argv)
   ros::NodeHandle nh("~");
 
   ros::Subscriber bspline_sub = nh.subscribe("planning/bspline", 10, bsplineCallback);
+  ros::Subscriber stop_sub = nh.subscribe("planning/stop", 1, stopCallback);
 
   pos_cmd_pub = nh.advertise<quadrotor_msgs::PositionCommand>("/position_cmd", 50);
 

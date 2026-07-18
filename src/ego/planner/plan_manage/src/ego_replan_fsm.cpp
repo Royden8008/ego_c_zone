@@ -52,6 +52,7 @@ namespace ego_planner
     safety_timer_ = nh.createTimer(ros::Duration(0.05), &EGOReplanFSM::checkCollisionCallback, this);
 
     odom_sub_ = nh.subscribe("odom_world", 1, &EGOReplanFSM::odometryCallback, this);
+    stop_sub_ = nh.subscribe("planning/stop", 1, &EGOReplanFSM::stopCallback, this);
 
     if (planner_manager_->pp_.drone_id >= 1)
     {
@@ -234,6 +235,24 @@ namespace ego_planner
     Eigen::Vector3d end_wp(msg->pose.position.x, msg->pose.position.y, manual_target_z_);
 
     planNextWaypoint(end_wp);
+  }
+
+  void EGOReplanFSM::stopCallback(const std_msgs::EmptyConstPtr &)
+  {
+    const bool was_active = have_target_ || exec_state_ != WAIT_TARGET;
+    have_target_ = false;
+    have_new_target_ = false;
+    have_trigger_ = false;
+    flag_escape_emergency_ = false;
+    emergency_stop_ready_since_ = ros::Time(0);
+
+    if (exec_state_ != WAIT_TARGET)
+      changeFSMExecState(WAIT_TARGET, "STOP");
+
+    if (was_active)
+      ROS_WARN("EGO target cancelled; replanning stopped.");
+    else
+      ROS_WARN("EGO stop received with no active target.");
   }
 
   void EGOReplanFSM::odometryCallback(const nav_msgs::OdometryConstPtr &msg)

@@ -155,22 +155,13 @@ cd /home/cwkj/ego_ws_liuxin
   回放时不要连接、解锁无人机，也不要启动一键 mission。
   roscore
   另一个终端：
-  source /home/cwkj/ego_ws_liuxin/devel/setup.bash
-  rosparam set /use_sim_time true
-  rosbag play /home/cwkj/ego_ws_liuxin/rosbags/c_zone_时间.bag --clock --pause
+source /home/cwkj/ego_ws_liuxin/devel/setup.bash
+rosparam set /use_sim_time true
+rosbag play /home/cwkj/ego_ws_liuxin/rosbags/c_zone_时间.bag --clock --pause
 
 ### 再开个终端：连接坐标系
-source /home/cwkj/ego_ws_liuxin/devel/setup.bash
-  rosrun tf2_ros static_transform_publisher \
-    0 0 0 0 0 0 1 camera_init world \
-    __name:=tf_camera_world &
-  rosrun tf2_ros static_transform_publisher \
-    0 0 0 0 0 0 1 world map \
-    __name:=tf_world_map &
-  rosrun tf2_ros static_transform_publisher \
-    0 0 0 0 0 0 1 world odom \
-    __name:=tf_world_odom &
-  rviz
+source /home/cwkj/ego_ws_liuxin/devel/setup.bash && { rosrun tf2_ros static_transform_publisher 0 0 0 0 0 0 1 camera_init world __name:=tf_camera_world & rosrun tf2_ros static_transform_publisher 0 0
+0 0 0 0 1 camera_init map __name:=tf_world_map & rosrun tf2_ros static_transform_publisher 0 0 0 0 0 0 1 camera_init odom __name:=tf_world_odom & rviz; }
 
 
   RViz 的 Fixed Frame 设置为：  camera_init
@@ -277,3 +268,11 @@ rostopic echo /fast_lio_mavros_bridge/odometry_candidate
 - `Terminal B-spline retime` 输出按静止起止边界估算的候选时间，不代表最终结果；实际重规划起点可能带速度和加速度。
 - 轨迹仍经过原速度/加速度可行性检查；若时间过短会自动延长。成功后 `Terminal B-spline final` 会输出最终时长、最终时间间隔及 `feasibility_reallocated` 状态。
 - 隔离回放 `c_zone_20260716_200134.bag` 已实际命中重定时分支：`0.91m` 至 `0.56m` 的四次末段重规划最终时长约为 `6.82s` 至 `5.05s`，均 `refine_success=1`，且未触发二次可行性延长。
+
+## 2026-07-17 18:12：圆柱膨胀与任务结束取消
+
+- C 区默认启用 `grid_map/use_cylindrical_inflation=true`：XY 截面按 `obstacles_inflation` 的真实欧氏半径筛选，Z 向厚度保持原点云/深度路径设置。默认 `0.3m`、`0.15m` 分辨率时，XY 从旧方形 25 格减为圆形 13 格，不再把对角线额外扩到约 `0.42m`。
+- `/drone_0_planning/stop` 同时取消 EGO FSM 目标并停止 `traj_server` 发布旧轨迹。任务进入 `LAND`、`DONE`，或 MAVROS 模式从 `OFFBOARD` 退出时发送一次。
+- 2026-07-17 19:41：`traj_server` 收到 stop 后锁定停止，忽略随后到达的残留 B 样条；只有重启本次 mission/roslaunch 才解除，避免 `/position_cmd` 被旧轨迹重新激活。
+- 普通 `FAILED` 不发送 EGO 取消；若 `FAILED` 的同时实际退出了 `OFFBOARD`，仍按 OFFBOARD 退出规则取消。
+- 临时回退旧膨胀形状可在任务命令后增加 `use_cylindrical_inflation:=false`。
