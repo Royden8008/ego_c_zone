@@ -1,9 +1,0 @@
-build/
-devel/
-install/
-logs/
-mapping_bags/
-maps/**/*.pcd
-*.bag
-__pycache__/
-*.py[cod]

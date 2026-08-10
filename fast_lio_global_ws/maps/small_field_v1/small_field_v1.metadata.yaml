@@ -1,7 +1,0 @@
-schema_version: 1
-map_id: 'small_field_v1'
-pcd_sha256: 22e153714af8bbceb05da766cb1f43f268780b8518e99964e07bc20975915938
-frame_id: 'map'
-units: meter
-gravity_aligned: true
-origin_description: 'P0_floor_center_nose_forward'

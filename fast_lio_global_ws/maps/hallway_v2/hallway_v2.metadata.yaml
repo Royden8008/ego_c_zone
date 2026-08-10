@@ -1,7 +1,0 @@
-schema_version: 1
-map_id: 'hallway_v2'
-pcd_sha256: 30002a3ac04748be8f8718b141100bf1bf06f5fcc5ec286b52d3a192cc9cd8cf
-frame_id: 'map'
-units: meter
-gravity_aligned: true
-origin_description: 'P0_platform_forward_along_classroom'
