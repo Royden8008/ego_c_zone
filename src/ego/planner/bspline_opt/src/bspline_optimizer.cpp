@@ -1392,25 +1392,28 @@ namespace ego_planner
     return false;
   }
 
-  bool BsplineOptimizer::BsplineOptimizeTrajRebound(Eigen::MatrixXd &optimal_points, double ts)
+  bool BsplineOptimizer::BsplineOptimizeTrajRebound(Eigen::MatrixXd &optimal_points, double ts,
+                                                     bool fix_terminal_state)
   {
     setBsplineInterval(ts);
 
     double final_cost;
-    bool flag_success = rebound_optimize(final_cost);
+    bool flag_success = rebound_optimize(final_cost, fix_terminal_state);
 
     optimal_points = cps_.points;
 
     return flag_success;
   }
 
-  bool BsplineOptimizer::BsplineOptimizeTrajRebound(Eigen::MatrixXd &optimal_points, double &final_cost, const ControlPoints &control_points, double ts)
+  bool BsplineOptimizer::BsplineOptimizeTrajRebound(Eigen::MatrixXd &optimal_points, double &final_cost,
+                                                     const ControlPoints &control_points, double ts,
+                                                     bool fix_terminal_state)
   {
     setBsplineInterval(ts);
 
     cps_ = control_points;
 
-    bool flag_success = rebound_optimize(final_cost);
+    bool flag_success = rebound_optimize(final_cost, fix_terminal_state);
 
     optimal_points = cps_.points;
 
@@ -1430,12 +1433,17 @@ namespace ego_planner
     return flag_success;
   }
 
-  bool BsplineOptimizer::rebound_optimize(double &final_cost)
+  bool BsplineOptimizer::rebound_optimize(double &final_cost, bool fix_terminal_state)
   {
     iter_num_ = 0;
     int start_id = order_;
-    // int end_id = this->cps_.size - order_; //Fixed end
-    int end_id = this->cps_.size; // Free end
+    const int end_id = fix_terminal_state ? this->cps_.size - order_ : this->cps_.size;
+    if (end_id <= start_id)
+    {
+      ROS_ERROR("Not enough free B-spline control points: size=%d order=%d fixed_terminal=%s",
+                this->cps_.size, order_, fix_terminal_state ? "true" : "false");
+      return false;
+    }
     variable_num_ = 3 * (end_id - start_id);
 
     ros::Time t0 = ros::Time::now(), t1, t2;

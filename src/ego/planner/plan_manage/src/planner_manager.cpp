@@ -1,5 +1,8 @@
 // #include <fstream>
 #include <plan_manage/planner_manager.h>
+#include <plan_manage/feasibility_refinement.h>
+#include <plan_manage/terminal_state_control_points.h>
+#include <plan_manage/trajectory_timing.h>
 #include <thread>
 #include "visualization_msgs/Marker.h" // zx-todo
 
@@ -24,8 +27,33 @@ namespace ego_planner
     nh.param("manager/planning_horizon", pp_.planning_horizen_, 5.0);
     nh.param("manager/terminal_retime_distance", pp_.terminal_retime_distance_, 1.0);
     nh.param("manager/terminal_time_scale", pp_.terminal_time_scale_, 1.5);
+    nh.param("manager/pass_through_retime_distance", pp_.pass_through_retime_distance_, 1.0);
+    nh.param("manager/pass_through_time_scale", pp_.pass_through_time_scale_, 1.2);
+    nh.param("manager/terminal_position_tolerance", pp_.terminal_position_tolerance_, 0.03);
+    nh.param("manager/terminal_velocity_tolerance", pp_.terminal_velocity_tolerance_, 0.03);
+    nh.param("manager/terminal_acceleration_tolerance", pp_.terminal_acceleration_tolerance_, 0.05);
     nh.param("manager/use_distinctive_trajs", pp_.use_distinctive_trajs, false);
     nh.param("manager/drone_id", pp_.drone_id, -1);
+
+    if (!std::isfinite(pp_.terminal_retime_distance_) ||
+        !std::isfinite(pp_.terminal_time_scale_) ||
+        !std::isfinite(pp_.pass_through_retime_distance_) ||
+        !std::isfinite(pp_.pass_through_time_scale_) ||
+        !std::isfinite(pp_.terminal_position_tolerance_) ||
+        !std::isfinite(pp_.terminal_velocity_tolerance_) ||
+        !std::isfinite(pp_.terminal_acceleration_tolerance_) ||
+        pp_.terminal_retime_distance_ <= 0.0 ||
+        pp_.terminal_time_scale_ < 1.0 ||
+        pp_.pass_through_retime_distance_ <= 0.0 ||
+        pp_.pass_through_time_scale_ < 1.0 ||
+        pp_.terminal_position_tolerance_ <= 0.0 ||
+        pp_.terminal_velocity_tolerance_ <= 0.0 ||
+        pp_.terminal_acceleration_tolerance_ <= 0.0)
+    {
+      ROS_FATAL("Invalid terminal/pass-through B-spline timing or tolerances.");
+      ros::shutdown();
+      return;
+    }
 
     local_data_.traj_id_ = 0;
     grid_map_.reset(new GridMap);
@@ -50,7 +78,8 @@ namespace ego_planner
 
   bool EGOPlannerManager::reboundReplan(Eigen::Vector3d start_pt, Eigen::Vector3d start_vel,
                                         Eigen::Vector3d start_acc, Eigen::Vector3d local_target_pt,
-                                        Eigen::Vector3d local_target_vel, bool flag_polyInit, bool flag_randomPolyTraj)
+                                        Eigen::Vector3d local_target_vel, bool flag_polyInit,
+                                        bool flag_randomPolyTraj, bool fix_terminal_state)
   {
     static int count = 0;
     bool terminal_retime_applied = false;
@@ -233,6 +262,33 @@ namespace ego_planner
             terminal_retime_nominal_ts = retimed_ts;
           }
         }
+        else if (local_target_vel.norm() >= 1e-3 &&
+                 short_path_length <= pp_.pass_through_retime_distance_ &&
+                 pp_.max_vel_ > 0.0 && pp_.max_acc_ > 0.0 &&
+                 pp_.pass_through_time_scale_ >= 1.0 && point_set.size() > 1)
+        {
+          const double start_speed =
+              local_data_.velocity_traj_.evaluateDeBoorT(t_cur).norm();
+          const double minimum_time = accelerationLimitedTraversalTime(
+              short_path_length, start_speed, local_target_vel.norm(),
+              pp_.max_vel_, pp_.max_acc_);
+          const double target_duration =
+              minimum_time * pp_.pass_through_time_scale_;
+          const double retimed_ts =
+              target_duration / static_cast<double>(point_set.size() - 1);
+
+          if (std::isfinite(retimed_ts) && retimed_ts < ts)
+          {
+            ROS_WARN_STREAM("Pass-through B-spline retime: path="
+                            << short_path_length << "m samples="
+                            << point_set.size() << " start_speed="
+                            << start_speed << "m/s terminal_speed="
+                            << local_target_vel.norm() << "m/s ts=" << ts
+                            << "s -> " << retimed_ts
+                            << "s nominal_duration=" << target_duration << "s");
+            ts = retimed_ts;
+          }
+        }
 
         start_end_derivatives.push_back(local_data_.velocity_traj_.evaluateDeBoorT(t_cur));
         start_end_derivatives.push_back(local_target_vel);
@@ -249,6 +305,14 @@ namespace ego_planner
 
     Eigen::MatrixXd ctrl_pts, ctrl_pts_temp;
     UniformBspline::parameterizeToBspline(ts, point_set, start_end_derivatives, ctrl_pts);
+    if (fix_terminal_state &&
+        !enforceCubicTerminalStateControlPoints(
+            ctrl_pts, ts, local_target_pt, local_target_vel, Eigen::Vector3d::Zero()))
+    {
+      ROS_ERROR("Unable to enforce the requested B-spline terminal state.");
+      continous_failures_count_++;
+      return false;
+    }
 
     vector<std::pair<int, int>> segments;
     segments = bspline_optimizer_->initControlPoints(ctrl_pts, true);
@@ -270,7 +334,8 @@ namespace ego_planner
       double final_cost, min_cost = 999999.0;
       for (int i = trajs.size() - 1; i >= 0; i--)
       {
-        if (bspline_optimizer_->BsplineOptimizeTrajRebound(ctrl_pts_temp, final_cost, trajs[i], ts))
+        if (bspline_optimizer_->BsplineOptimizeTrajRebound(
+                ctrl_pts_temp, final_cost, trajs[i], ts, fix_terminal_state))
         {
 
           cout << "traj " << trajs.size() - i << " success." << endl;
@@ -302,7 +367,8 @@ namespace ego_planner
     }
     else
     {
-      flag_step_1_success = bspline_optimizer_->BsplineOptimizeTrajRebound(ctrl_pts, ts);
+      flag_step_1_success = bspline_optimizer_->BsplineOptimizeTrajRebound(
+          ctrl_pts, ts, fix_terminal_state);
       t_opt = ros::Time::now() - t_start;
       //static int vis_id = 0;
       visualization_->displayInitPathList(point_set, 0.2, 0);
@@ -327,24 +393,101 @@ namespace ego_planner
     if (pp_.drone_id <= 0)
     {
 
-      double ratio;
-      bool flag_step_2_success = true;
-      if (!pos.checkFeasibility(ratio, false))
-      {
-        feasibility_time_reallocated = true;
-        cout << "Need to reallocate time." << endl;
+      constexpr int kMaxFeasibilityRefineAttempts = 3;
+      int feasibility_refine_attempts = 0;
+      bool refine_optimizer_failed = false;
+      bool final_feasible = runBoundedFeasibilityRefinement(
+          kMaxFeasibilityRefineAttempts,
+          [&](double &ratio) { return pos.checkFeasibility(ratio, false); },
+          [&](const double ratio, const int attempt) {
+            feasibility_time_reallocated = true;
+            cout << "Need to reallocate time (attempt " << attempt << "/"
+                 << kMaxFeasibilityRefineAttempts << ")." << endl;
 
-        Eigen::MatrixXd optimal_control_points;
-        flag_step_2_success = refineTrajAlgo(pos, start_end_derivatives, ratio, ts, optimal_control_points);
-        if (flag_step_2_success)
-          pos = UniformBspline(optimal_control_points, 3, ts);
-      }
+            Eigen::MatrixXd optimal_control_points;
+            if (!refineTrajAlgo(pos, start_end_derivatives, local_target_pt,
+                                fix_terminal_state, ratio, ts, optimal_control_points))
+            {
+              refine_optimizer_failed = true;
+              return false;
+            }
 
-      if (!flag_step_2_success)
+            pos = UniformBspline(optimal_control_points, 3, ts);
+            pos.setPhysicalLimits(pp_.max_vel_, pp_.max_acc_, pp_.feasibility_tolerance_);
+            return true;
+          },
+          feasibility_refine_attempts);
+
+      if (refine_optimizer_failed)
       {
         printf("\033[34mThis refined trajectory hits obstacles. It doesn't matter if appeares occasionally. But if continously appearing, Increase parameter \"lambda_fitness\".\n\033[0m");
         continous_failures_count_++;
         return false;
+      }
+
+      if (!final_feasible)
+      {
+        double final_ratio = 1.0;
+        pos.checkFeasibility(final_ratio, false);
+        constexpr int kMaxCourseTrajectoryFinalStretchAttempts = 3;
+        constexpr double kMaxCourseTrajectorySingleStretch = 1.10;
+        constexpr double kMaxCourseTrajectoryCumulativeStretch = 1.25;
+        if (fix_terminal_state &&
+            std::isfinite(final_ratio) && final_ratio > 1.0 &&
+            final_ratio <= kMaxCourseTrajectorySingleStretch)
+        {
+          double cumulative_stretch = 1.0;
+          for (int attempt = 1;
+               attempt <= kMaxCourseTrajectoryFinalStretchAttempts &&
+               !final_feasible;
+               ++attempt)
+          {
+            pos.checkFeasibility(final_ratio, false);
+            if (!std::isfinite(final_ratio) || final_ratio <= 1.0 ||
+                final_ratio > kMaxCourseTrajectorySingleStretch)
+              break;
+
+            double stretch = final_ratio * 1.01;
+            if (cumulative_stretch * stretch >
+                kMaxCourseTrajectoryCumulativeStretch)
+            {
+              stretch = kMaxCourseTrajectoryCumulativeStretch /
+                        cumulative_stretch;
+            }
+            if (stretch <= 1.0 + 1e-6)
+              break;
+
+            if (!lengthenAndRestoreCubicTerminalState(
+                    pos, stretch, local_target_pt, local_target_vel,
+                    Eigen::Vector3d::Zero()))
+              break;
+
+            cumulative_stretch *= stretch;
+            ts *= stretch;
+            pos.setPhysicalLimits(
+                pp_.max_vel_, pp_.max_acc_, pp_.feasibility_tolerance_);
+            double stretched_ratio = 1.0;
+            final_feasible = pos.checkFeasibility(stretched_ratio, false);
+            feasibility_time_reallocated = true;
+            ROS_WARN_STREAM(
+                "Final course B-spline time stretch attempt " << attempt << "/"
+                << kMaxCourseTrajectoryFinalStretchAttempts << ": step="
+                << stretch << "x cumulative=" << cumulative_stretch
+                << "x terminal_speed=" << local_target_vel.norm()
+                << "m/s feasible=" << (final_feasible ? "true" : "false"));
+          }
+        }
+
+        if (!final_feasible)
+        {
+          pos.checkFeasibility(final_ratio, true);
+          ROS_ERROR_STREAM("Rejecting final B-spline after refinement: 3D velocity/acceleration "
+                           "still exceeds configured limits after "
+                           << feasibility_refine_attempts
+                           << " attempts; required time ratio=" << final_ratio);
+          continous_failures_count_++;
+          return false;
+        }
       }
     }
     else
@@ -355,6 +498,69 @@ namespace ego_planner
         print_once = false;
         ROS_ERROR("IN SWARM MODE, REFINE DISABLED!");
       }
+    }
+
+
+    // Refinement may move the final control points. Restore the requested
+    // terminal state on the actual spline that will be published, then run
+    // every safety check against that restored trajectory.
+    if (fix_terminal_state &&
+        !enforceCubicTerminalStateTrajectory(
+            pos, local_target_pt, local_target_vel, Eigen::Vector3d::Zero()))
+    {
+      ROS_ERROR("Unable to restore the final B-spline terminal state.");
+      continous_failures_count_++;
+      return false;
+    }
+    pos.setPhysicalLimits(
+        pp_.max_vel_, pp_.max_acc_, pp_.feasibility_tolerance_);
+
+    double final_ratio = 1.0;
+    if (!pos.checkFeasibility(final_ratio, true))
+    {
+      ROS_ERROR_STREAM("Rejecting final B-spline before publication: required time ratio="
+                       << final_ratio);
+      continous_failures_count_++;
+      return false;
+    }
+
+    const double duration = pos.getTimeSum();
+    if (fix_terminal_state)
+    {
+      UniformBspline velocity = pos.getDerivative();
+      UniformBspline acceleration = velocity.getDerivative();
+      const Eigen::Vector3d final_position = pos.evaluateDeBoorT(duration);
+      const Eigen::Vector3d final_velocity = velocity.evaluateDeBoorT(duration);
+      const Eigen::Vector3d final_acceleration = acceleration.evaluateDeBoorT(duration);
+      const double position_error = (final_position - local_target_pt).norm();
+      const double velocity_error = (final_velocity - local_target_vel).norm();
+      const double acceleration_norm = final_acceleration.norm();
+      if (position_error > pp_.terminal_position_tolerance_ ||
+          velocity_error > pp_.terminal_velocity_tolerance_ ||
+          acceleration_norm > pp_.terminal_acceleration_tolerance_)
+      {
+        ROS_ERROR_STREAM("Rejecting B-spline terminal state: position_error="
+                         << position_error << "m velocity_error=" << velocity_error
+                         << "m/s acceleration=" << acceleration_norm << "m/s^2");
+        continous_failures_count_++;
+        return false;
+      }
+    }
+
+    for (double t = 0.0; t < duration; t += 0.01)
+    {
+      if (grid_map_->getInflateOccupancy(pos.evaluateDeBoorT(t)) != 0)
+      {
+        ROS_ERROR_STREAM("Rejecting final B-spline in occupied space at t=" << t << "s");
+        continous_failures_count_++;
+        return false;
+      }
+    }
+    if (grid_map_->getInflateOccupancy(pos.evaluateDeBoorT(duration)) != 0)
+    {
+      ROS_ERROR("Rejecting final B-spline endpoint in occupied space.");
+      continous_failures_count_++;
+      return false;
     }
 
     t_refine = ros::Time::now() - t_start;
@@ -560,7 +766,10 @@ namespace ego_planner
     return true;
   }
 
-  bool EGOPlannerManager::refineTrajAlgo(UniformBspline &traj, vector<Eigen::Vector3d> &start_end_derivative, double ratio, double &ts, Eigen::MatrixXd &optimal_control_points)
+  bool EGOPlannerManager::refineTrajAlgo(
+      UniformBspline &traj, vector<Eigen::Vector3d> &start_end_derivative,
+      const Eigen::Vector3d &terminal_position, bool fix_terminal_state,
+      double ratio, double &ts, Eigen::MatrixXd &optimal_control_points)
   {
     double t_inc;
 
@@ -568,6 +777,14 @@ namespace ego_planner
 
     // std::cout << "ratio: " << ratio << std::endl;
     reparamBspline(traj, start_end_derivative, ratio, ctrl_pts, ts, t_inc);
+
+    if (fix_terminal_state &&
+        !enforceCubicTerminalStateControlPoints(
+            ctrl_pts, ts, terminal_position, start_end_derivative[1],
+            start_end_derivative[3]))
+    {
+      return false;
+    }
 
     traj = UniformBspline(ctrl_pts, 3, ts);
 

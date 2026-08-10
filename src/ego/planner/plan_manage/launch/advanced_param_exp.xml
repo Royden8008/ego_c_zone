@@ -23,11 +23,24 @@
   <arg name="planning_horizon"/> <!-- 重要：向前规划距离，不能明显超过有效点云感知距离。 -->
   <arg name="local_update_range_z" default="2.2"/> <!-- 重要：局部地图在 z 方向的更新范围，单位 m。 -->
   <arg name="obstacles_inflation" default="0.6"/> <!-- 重要：障碍物膨胀半径，C 区上层当前覆盖为 0.3m。 -->
+  <arg name="vertical_inflation" default="0.10"/> <!-- 垂直膨胀距离，单位m；代码按分辨率换算为体素格数。 -->
   <arg name="use_cylindrical_inflation" default="false"/> <!-- 重要：true=XY 圆形、Z 向柱状膨胀；false=旧方盒膨胀。 -->
   <arg name="manual_target_z" default="0.5"/> <!-- 重要：手动目标模式使用的绝对目标高度。 -->
+  <arg name="use_goal_z" default="false"/> <!-- true=使用目标PoseStamped中的z；false=保持manual_target_z兼容行为。 -->
   <arg name="use_flight_z_limits" default="false"/> <!-- 重要：是否启用规划高度上下边界。 -->
   <arg name="flight_z_min" default="0.0"/> <!-- 重要：允许规划的最低绝对高度。 -->
   <arg name="flight_z_max" default="0.0"/> <!-- 重要：允许规划的最高绝对高度。 -->
+  <arg name="flight_height_corridor_topic" default=""/> <!-- 完整赛道用于逐航段收窄高度；空值表示只用全局高度带。 -->
+  <arg name="flight_height_corridor_ack_topic" default=""/> <!-- EGO 原子应用动态走廊后的确认话题。 -->
+  <arg name="course_goal_topic" default=""/> <!-- 完整赛道专用目标；空值时继续使用 /move_base_simple/goal。 -->
+  <arg name="goal_trajectory_ack_topic" default=""/> <!-- 新航点成功生成轨迹后回传航段编号和轨迹编号。 -->
+  <arg name="course_planning_failure_retry_interval" default="0.0"/> <!-- 完整赛道规划失败后的重试间隔；0保持旧任务行为。 -->
+  <arg name="enable_tracking_error_replan" default="false"/> <!-- 默认保持原版行为；完整赛道显式开启。 -->
+  <arg name="feasibility_tolerance" default="0.05"/> <!-- 动力学可行性比例余量；正式完整赛道可设为0。 -->
+  <arg name="tracking_error_replan_distance" default="0.15"/>
+  <arg name="tracking_lateral_error_replan_distance" default="0.12"/>
+  <arg name="tracking_error_replan_settle_time" default="0.4"/>
+  <arg name="tracking_error_replan_cooldown" default="1.0"/>
 
   <!-- 预置航点参数仅在 flight_type=2 时使用；C 区当前 flight_type=1，接收外部目标。 -->
   <arg name="point_num"/>
@@ -85,7 +98,16 @@
     <param name="fsm/velocity_timeout" value="0.3" type="double"/> <!-- 重要：有效速度超过该时间未更新即视为失效。 -->
     <param name="fsm/emergency_stop_speed_threshold" value="0.1" type="double"/> <!-- 重要：紧急状态判定停稳的速度阈值。 -->
     <param name="fsm/emergency_stop_settle_time" value="0.5" type="double"/> <!-- 重要：低速连续满足该时长才允许恢复规划。 -->
+    <param name="fsm/enable_tracking_error_replan" value="$(arg enable_tracking_error_replan)" type="bool"/>
+    <param name="fsm/tracking_error_replan_distance" value="$(arg tracking_error_replan_distance)" type="double"/>
+    <param name="fsm/tracking_lateral_error_replan_distance" value="$(arg tracking_lateral_error_replan_distance)" type="double"/>
+    <param name="fsm/tracking_error_replan_settle_time" value="$(arg tracking_error_replan_settle_time)" type="double"/>
+    <param name="fsm/tracking_error_replan_cooldown" value="$(arg tracking_error_replan_cooldown)" type="double"/>
     <param name="fsm/manual_target_z" value="$(arg manual_target_z)" type="double"/> <!-- 重要：flight_type=1 时采用的目标高度。 -->
+    <param name="fsm/use_goal_z" value="$(arg use_goal_z)" type="bool"/> <!-- 完整赛道可启用逐航点高度；旧任务默认关闭。 -->
+    <param name="fsm/course_goal_topic" value="$(arg course_goal_topic)"/> <!-- 独立 generation 字段不会被 ROS 序列化覆盖。 -->
+    <param name="fsm/goal_trajectory_ack_topic" value="$(arg goal_trajectory_ack_topic)"/> <!-- 完整赛道绑定航段与实际发布轨迹；单独C区留空。 -->
+    <param name="fsm/course_planning_failure_retry_interval" value="$(arg course_planning_failure_retry_interval)" type="double"/> <!-- 避免失败时以100Hz忙重试。 -->
 
     <!-- 以下航点仅供 flight_type=2 使用。 -->
     <param name="fsm/waypoint_num" value="$(arg point_num)" type="int"/>
@@ -114,10 +136,13 @@
     <param name="grid_map/local_update_range_y" value="6" /> <!-- 重要：机体附近 y 方向点云更新范围，单位 m。 -->
     <param name="grid_map/local_update_range_z" value="$(arg local_update_range_z)" /> <!-- 重要：机体附近 z 方向点云更新范围，单位 m。 -->
     <param name="grid_map/obstacles_inflation" value="$(arg obstacles_inflation)" /> <!-- 重要：对占用体素进行安全膨胀，单位 m。 -->
+    <param name="grid_map/vertical_inflation" value="$(arg vertical_inflation)" type="double"/> <!-- 障碍物上下膨胀距离，单位m。 -->
     <param name="grid_map/use_cylindrical_inflation" value="$(arg use_cylindrical_inflation)" type="bool"/> <!-- 重要：按真实 XY 半径生成圆柱膨胀，避免方盒对角线额外放大。 -->
     <param name="grid_map/use_flight_z_limits" value="$(arg use_flight_z_limits)" type="bool"/> <!-- 重要：把高度带外区域视为不可通行。 -->
     <param name="grid_map/flight_z_min" value="$(arg flight_z_min)" type="double"/> <!-- 重要：规划高度下限。 -->
     <param name="grid_map/flight_z_max" value="$(arg flight_z_max)" type="double"/> <!-- 重要：规划高度上限。 -->
+    <param name="grid_map/flight_height_corridor_topic" value="$(arg flight_height_corridor_topic)"/> <!-- 动态航段高度走廊。 -->
+    <param name="grid_map/flight_height_corridor_ack_topic" value="$(arg flight_height_corridor_ack_topic)"/> <!-- 动态走廊应用确认。 -->
     <param name="grid_map/local_map_margin" value="15"/> <!-- 局部地图边缘预留的体素格数。 -->
     <param name="grid_map/ground_height" value="-0.01"/> <!-- 地图参考地面高度，不等同于飞行高度下限。 -->
     <!-- 深度相机参数；当前 C 区注册点云模式不依赖这些内参。 -->
@@ -152,10 +177,15 @@
     <param name="manager/max_acc" value="$(arg max_acc)" type="double"/> <!-- 重要：轨迹管理器加速度上限。 -->
     <param name="manager/max_jerk" value="4" type="double"/> <!-- 最大加加速度，单位 m/s^3。 -->
     <param name="manager/control_points_distance" value="0.4" type="double"/> <!-- 重要：B 样条控制点参考间距；会影响时间间隔和优化规模。 -->
-    <param name="manager/feasibility_tolerance" value="0.05" type="double"/> <!-- 动力学可行性检查的允许余量。 -->
+    <param name="manager/feasibility_tolerance" value="$(arg feasibility_tolerance)" type="double"/> <!-- 动力学可行性检查的允许余量。 -->
     <param name="manager/planning_horizon" value="$(arg planning_horizon)" type="double"/> <!-- 重要：轨迹管理器规划距离。 -->
     <param name="manager/terminal_retime_distance" value="1.0" type="double"/> <!-- 重要：剩余短轨迹不超过该距离且终点速度为零时，重新分配 B 样条时间。 -->
     <param name="manager/terminal_time_scale" value="1.2" type="double"/> <!-- 重要：终点短轨迹相对理论最短时间的安全倍率；最终仍执行速度/加速度可行性检查。 -->
+    <param name="manager/pass_through_retime_distance" value="1.0" type="double"/> <!-- pass_through 短轨迹在该距离内单独重算时间，避免最后半米被分配十几秒。 -->
+    <param name="manager/pass_through_time_scale" value="1.2" type="double"/> <!-- 穿越短轨迹相对理论最短时间的安全倍率；最终仍执行完整可行性和碰撞检查。 -->
+    <param name="manager/terminal_position_tolerance" value="0.03" type="double"/> <!-- stop 轨迹发布前的终点位置误差上限。 -->
+    <param name="manager/terminal_velocity_tolerance" value="0.03" type="double"/> <!-- stop 轨迹发布前的终点速度上限。 -->
+    <param name="manager/terminal_acceleration_tolerance" value="0.05" type="double"/> <!-- stop 轨迹发布前的终点加速度上限。 -->
     <param name="manager/use_distinctive_trajs" value="$(arg use_distinctive_trajs)" type="bool"/> <!-- 重要：启用不同绕障方向的候选轨迹。 -->
     <param name="manager/drone_id" value="$(arg drone_id)"/> <!-- 单机为 0。 -->
 

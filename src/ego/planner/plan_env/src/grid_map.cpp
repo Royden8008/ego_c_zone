@@ -17,10 +17,17 @@ void GridMap::initMap(ros::NodeHandle &nh)
   node_.param("grid_map/local_update_range_y", mp_.local_update_range_(1), -1.0);
   node_.param("grid_map/local_update_range_z", mp_.local_update_range_(2), -1.0);
   node_.param("grid_map/obstacles_inflation", mp_.obstacles_inflation_, -1.0);
+  node_.param("grid_map/vertical_inflation", mp_.vertical_inflation_, mp_.resolution_);
   node_.param("grid_map/use_cylindrical_inflation", mp_.use_cylindrical_inflation_, false);
   node_.param("grid_map/use_flight_z_limits", mp_.use_flight_z_limits_, false);
   node_.param("grid_map/flight_z_min", mp_.flight_z_min_, 0.0);
   node_.param("grid_map/flight_z_max", mp_.flight_z_max_, 0.0);
+  string flight_height_corridor_topic;
+  string flight_height_corridor_ack_topic;
+  node_.param("grid_map/flight_height_corridor_topic",
+              flight_height_corridor_topic, string(""));
+  node_.param("grid_map/flight_height_corridor_ack_topic",
+              flight_height_corridor_ack_topic, string(""));
 
   node_.param("grid_map/fx", mp_.fx_, -1.0);
   node_.param("grid_map/fy", mp_.fy_, -1.0);
@@ -74,7 +81,15 @@ void GridMap::initMap(ros::NodeHandle &nh)
   cout << "thresh log: " << mp_.min_occupancy_log_ << endl;
   ROS_WARN_STREAM("Obstacle inflation shape: "
                   << (mp_.use_cylindrical_inflation_ ? "cylindrical" : "box")
-                  << ", radius=" << mp_.obstacles_inflation_ << "m");
+                  << ", xy_radius=" << mp_.obstacles_inflation_
+                  << "m vertical=" << mp_.vertical_inflation_ << "m");
+
+  if (mp_.vertical_inflation_ < 0.0 || !std::isfinite(mp_.vertical_inflation_))
+  {
+    ROS_FATAL_STREAM("Invalid vertical obstacle inflation: " << mp_.vertical_inflation_);
+    ros::shutdown();
+    return;
+  }
 
   for (int i = 0; i < 3; ++i)
     mp_.map_voxel_num_(i) = ceil(mp_.map_size_(i) / mp_.resolution_);
@@ -99,6 +114,9 @@ void GridMap::initMap(ros::NodeHandle &nh)
     ROS_WARN_STREAM("EGO flight height limits enabled: " << mp_.flight_z_min_ << " <= z <= "
                                                           << mp_.flight_z_max_);
   }
+  active_flight_z_min_.store(mp_.flight_z_min_);
+  active_flight_z_max_.store(mp_.flight_z_max_);
+  active_flight_height_corridor_generation_.store(0);
 
   // initialize data buffers
 
@@ -151,6 +169,23 @@ void GridMap::initMap(ros::NodeHandle &nh)
       node_.subscribe<sensor_msgs::PointCloud2>("grid_map/cloud", 10, &GridMap::cloudCallback, this);
   indep_odom_sub_ =
       node_.subscribe<nav_msgs::Odometry>("grid_map/odom", 10, &GridMap::odomCallback, this);
+  if (!flight_height_corridor_topic.empty())
+  {
+    if (flight_height_corridor_ack_topic.empty())
+    {
+      ROS_FATAL("Dynamic flight height corridor requires a non-empty ack topic.");
+      ros::shutdown();
+      return;
+    }
+    flight_height_corridor_ack_pub_ =
+        node_.advertise<std_msgs::Float64MultiArray>(
+            flight_height_corridor_ack_topic, 1, true);
+    flight_height_corridor_sub_ = node_.subscribe<std_msgs::Float64MultiArray>(
+        flight_height_corridor_topic, 1, &GridMap::flightHeightCorridorCallback, this);
+    ROS_WARN_STREAM("EGO dynamic flight height corridor topic: "
+                    << flight_height_corridor_topic << " ack: "
+                    << flight_height_corridor_ack_topic);
+  }
 
   occ_timer_ = node_.createTimer(ros::Duration(0.05), &GridMap::updateOccupancyCallback, this);
   vis_timer_ = node_.createTimer(ros::Duration(0.11), &GridMap::visCallback, this);
@@ -625,7 +660,7 @@ void GridMap::clearAndInflateLocalMap()
   // inflate occupied voxels to compensate robot size
 
   int inf_step = ceil(mp_.obstacles_inflation_ / mp_.resolution_);
-  // int inf_step_z = 1;
+  int inf_step_z = ceil(mp_.vertical_inflation_ / mp_.resolution_);
   vector<Eigen::Vector3i> inf_pts;
   inf_pts.reserve(pow(2 * inf_step + 1, 3));
   // inf_pts.resize(4 * inf_step + 3);
@@ -647,7 +682,7 @@ void GridMap::clearAndInflateLocalMap()
 
         if (md_.occupancy_buffer_[toAddress(x, y, z)] > mp_.min_occupancy_log_)
         {
-          inflatePoint(Eigen::Vector3i(x, y, z), inf_step, inf_pts);
+          inflatePoint(Eigen::Vector3i(x, y, z), inf_step, inf_step_z, inf_pts);
 
           for (int k = 0; k < (int)inf_pts.size(); ++k)
           {
@@ -764,6 +799,75 @@ void GridMap::odomCallback(const nav_msgs::OdometryConstPtr &odom)
   md_.has_odom_ = true;
 }
 
+void GridMap::flightHeightCorridorCallback(
+    const std_msgs::Float64MultiArrayConstPtr &msg)
+{
+  if (!mp_.use_flight_z_limits_)
+  {
+    ROS_WARN_THROTTLE(1.0, "Ignoring flight height corridor because limits are disabled.");
+    return;
+  }
+  if (msg->data.size() != 3 || !std::isfinite(msg->data[0]) ||
+      !std::isfinite(msg->data[1]) || !std::isfinite(msg->data[2]))
+  {
+    ROS_ERROR_THROTTLE(1.0, "Rejecting invalid flight height corridor message.");
+    return;
+  }
+
+  const double generation_value = msg->data[0];
+  const double rounded_generation = std::round(generation_value);
+  if (generation_value < 1.0 ||
+      std::fabs(generation_value - rounded_generation) > 1e-6)
+  {
+    ROS_ERROR_THROTTLE(1.0, "Rejecting flight height corridor with invalid generation.");
+    return;
+  }
+  const uint64_t generation = static_cast<uint64_t>(rounded_generation);
+  const double lower = msg->data[1];
+  const double upper = msg->data[2];
+  if (lower >= upper || lower < mp_.flight_z_min_ || upper > mp_.flight_z_max_)
+  {
+    ROS_ERROR_STREAM_THROTTLE(
+        1.0, "Rejecting flight height corridor [" << lower << ", " << upper
+                                                   << "] outside global limits ["
+                                                   << mp_.flight_z_min_ << ", "
+                                                   << mp_.flight_z_max_ << "]");
+    return;
+  }
+
+  const uint64_t active_generation =
+      active_flight_height_corridor_generation_.load();
+  if (generation < active_generation)
+  {
+    ROS_WARN_STREAM_THROTTLE(
+        1.0, "Ignoring stale flight height corridor generation " << generation
+                                                                  << " < "
+                                                                  << active_generation);
+    return;
+  }
+  if (generation == active_generation &&
+      (std::fabs(lower - active_flight_z_min_.load()) > 1e-6 ||
+       std::fabs(upper - active_flight_z_max_.load()) > 1e-6))
+  {
+    ROS_ERROR_STREAM_THROTTLE(
+        1.0, "Rejecting changed bounds for already applied corridor generation "
+                 << generation);
+    return;
+  }
+
+  active_flight_z_min_.store(lower);
+  active_flight_z_max_.store(upper);
+  active_flight_height_corridor_generation_.store(generation);
+
+  std_msgs::Float64MultiArray ack;
+  ack.data = {static_cast<double>(generation), lower, upper};
+  flight_height_corridor_ack_pub_.publish(ack);
+  ROS_WARN_STREAM("EGO applied flight height corridor generation " << generation
+                                                                    << ": " << lower
+                                                                    << " <= z <= "
+                                                                    << upper);
+}
+
 void GridMap::cloudCallback(const sensor_msgs::PointCloud2ConstPtr &img)
 {
 
@@ -791,7 +895,7 @@ void GridMap::cloudCallback(const sensor_msgs::PointCloud2ConstPtr &img)
   Eigen::Vector3d p3d, p3d_inf;
 
   int inf_step = ceil(mp_.obstacles_inflation_ / mp_.resolution_);
-  int inf_step_z = 1;
+  int inf_step_z = ceil(mp_.vertical_inflation_ / mp_.resolution_);
 
   double max_x, max_y, max_z, min_x, min_y, min_z;
 

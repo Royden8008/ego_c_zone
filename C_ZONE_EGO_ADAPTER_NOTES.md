@@ -176,7 +176,7 @@ source /home/cwkj/ego_ws_liuxin/devel/setup.bash && { rosrun tf2_ros static_tran
 
 - `goal_dx/goal_dy`：相对起飞前 EGO odom 位姿的目标偏移，`goal_dx` 为起飞时机头前方。
 - `cruise_z`：本地坐标系的绝对起飞和 EGO 目标高度，C 区默认 `1.35m`；起飞前两套 odom 的 z 必须接近 `0`。
-- `max_vel/max_acc`：规划和 adapter 的速度、加速度上限；当前一键任务默认分别为 `0.3m/s`、`0.2m/s^2`。
+- `max_vel/max_acc`：规划和 adapter 的速度、加速度上限；当前独立 C 区一键任务默认分别为 `0.5m/s`、`0.3m/s^2`，完整赛道默认分别为 `0.2m/s`、`0.2m/s^2`。
 - `obstacles_inflation`：障碍物膨胀半径，当前默认 `0.3m`；增大更保守，但过大会让树间通道不可通行。
 - `planning_horizon`：EGO 向前规划距离，默认 `5.0m`；需结合雷达有效距离和森林长度调整。
 - `goal_tolerance`：到目标点的水平距离容差，当前默认 `0.15m`；终点命令会持续发布，实机有时间继续收敛。
@@ -207,7 +207,7 @@ rostopic echo /position_cmd_adapter/fault
 - 若 adapter 报 initial error 过大，说明 EGO `world` 和 MAVROS local 坐标可能没有对齐，不能强行飞。
 - 一键 mission 起飞前也会检查 `/Odometry` 和 `/mavros/local_position/odom`，若 `frame_error_limit` 或 `frame_yaw_error_limit_deg` 超限会进入 `FAILED`，不应关闭防护强飞。
 - 起飞/降落会自动请求 `OFFBOARD`、`arm`、`AUTO.LAND`，实飞前必须确认遥控器可随时切回手动/定点模式接管。
-- 调森林参数时优先慢速：当前一键任务为 `max_vel=0.3`、`max_acc=0.2`。跑通后再逐步提速。
+- 调森林参数时优先慢速。当前独立 C 区一键任务默认已是 `max_vel=0.5`、`max_acc=0.3`；更换障碍布局或定位链路后，应先通过启动参数降速验证，再恢复该速度。
 
 ## 2026-07-15：补全 EGO 速度和只读跟踪诊断
 
@@ -264,7 +264,7 @@ rostopic echo /fast_lio_mavros_bridge/odometry_candidate
 ## 2026-07-17：终点短 B 样条重定时
 
 - 原逻辑接近终点时会缩小空间点距以保证至少 7 个采样点，但仍保留固定时间间隔；本次 `0.62m` 末段因此被分配约 `14s`。
-- 新逻辑仅在短路径、零终点速度时缩短时间间隔，默认参数为 `manager/terminal_retime_distance=1.0m`、`manager/terminal_time_scale=1.5`。
+- 新逻辑仅在短路径、零终点速度时缩短时间间隔；当前参数为 `manager/terminal_retime_distance=1.0m`、`manager/terminal_time_scale=1.2`。
 - `Terminal B-spline retime` 输出按静止起止边界估算的候选时间，不代表最终结果；实际重规划起点可能带速度和加速度。
 - 轨迹仍经过原速度/加速度可行性检查；若时间过短会自动延长。成功后 `Terminal B-spline final` 会输出最终时长、最终时间间隔及 `feasibility_reallocated` 状态。
 - 隔离回放 `c_zone_20260716_200134.bag` 已实际命中重定时分支：`0.91m` 至 `0.56m` 的四次末段重规划最终时长约为 `6.82s` 至 `5.05s`，均 `refine_success=1`，且未触发二次可行性延长。
@@ -276,3 +276,191 @@ rostopic echo /fast_lio_mavros_bridge/odometry_candidate
 - 2026-07-17 19:41：`traj_server` 收到 stop 后锁定停止，忽略随后到达的残留 B 样条；只有重启本次 mission/roslaunch 才解除，避免 `/position_cmd` 被旧轨迹重新激活。
 - 普通 `FAILED` 不发送 EGO 取消；若 `FAILED` 的同时实际退出了 `OFFBOARD`，仍按 OFFBOARD 退出规则取消。
 - 临时回退旧膨胀形状可在任务命令后增加 `use_cylindrical_inflation:=false`。
+
+## 2026-07-21：完整赛道 map 航点任务骨架
+
+- 新增 `full_course_mission.launch`、`course_mission_manager.py` 和 `run_full_course_mission.sh`，用一套通用航点队列串联 A/B/C/D 和最终降落；现有 C 区一键任务未被替换。
+- 全局定位新增只读 `/global_localization/accepted_transform`，只包含质量门正式接受的 `map -> camera_init` 修正。任务管理器同时核对地图 ID、PCD SHA256、输出 frame 和修正新鲜度，禁止把 raw candidate 用于飞行。
+- EGO 新增 `fsm/use_goal_z`。旧 C 区默认 `false`，仍使用固定 `manual_target_z=1.35m`；完整赛道 launch 才设为 `true`，允许每个航点使用不同高度。
+- 航点支持 `stop`、`pass_through`、`recognize`、`land`。需要规定航向的停靠点通过 `align_yaw: true` 在到点后由任务管理器原地转向；EGO 飞行段的 yaw 仍按轨迹切线自动生成。
+- C 区地图应在无随机树时建立。比赛出现的树仅进入 EGO 实时障碍地图；`C_EXIT` 可设置 `allow_local_odom_only: true`，全局匹配短时退化时继续使用进入 C 区前已接受的固定坐标变换。出 C 区后，下一航点必须等待全局定位重新有效。
+- 临时全局定位失效进入可恢复 `PAUSE_HOLD`，不会发送永久 EGO stop；FAST-LIO 速度失效或正式全局修正令当前目标单次跳变超过 `0.20m` 时进入不可自动恢复的 `SENSOR_FAULT_HOLD`；遥控器切出 OFFBOARD、进入 LAND 时才永久停止 EGO。
+- 完整赛道 EGO 地图默认 `36m x 36m`，四边保留 `2m` 航点边界余量，全局高度带默认 `0.40～1.75m`；实际每段还会由动态高度走廊收窄。正式比赛前必须按规则净空、D 区门高和飞机尺寸重新确认。
+- 航点模板默认 `mission_enabled: false` 且使用占位地图身份，不会误启动。完整填写并完成地面/低风险分段验证前，不能改成 `true` 直接全程实飞。
+
+详细配置和启动步骤见工作区根目录 `FULL_COURSE_MISSION.md`。
+
+## 2026-07-21：完整赛道任务安全审查修正
+
+- FAST-LIO/global-localization epoch 在飞行阶段发生变化时，完整任务立即进入不可自动恢复的 `SENSOR_FAULT_HOLD`。该规则覆盖 `allow_local_odom_only` 航段，旧 `camera_init` 目标不会在新坐标原点下继续使用。
+- 普通 map 航点在 `global_pose` 无效时不再回退到局部 odom 判定到达；只有显式配置的本地航段可使用局部误差。
+- `TAKEOFF`、`ADAPTER_HANDOVER`、`LOAD_WAYPOINT`、`SEND_GOAL`、`FLYING`、`RUN_ACTION` 持续检查 MAVROS odom、FAST-LIO odom/速度和注册点云，持续断流进入不可自动恢复悬停。起飞阶段尚未交接给 adapter，因此断流宽限期和故障悬停均由任务管理器持续发送最后一个经过校验的 MAVROS 实际位姿；不会提前启用 adapter。
+- 正式任务新增双重许可：航点 YAML 的 `mission_enabled: true` 与命令行 `control_approved:=true` 缺一不可。全局定位节点还会发布并由任务管理器核对 `shadow_mode=false/control_approved=true`。
+- `accepted_transform` 只有与相同时间戳、相同 epoch 的状态消息配对后才提交，避免跨话题乱序把旧修正重新写入缓存。
+- 航点超时改用独立 `waypoint_start_time`，目标刷新不会重置超时；全部航点起飞前以及目标刷新后都会检查 EGO XY/Z 安全边界。
+- 新增 12 项任务管理器回归测试，覆盖 epoch、消息配对、全局失效、各飞行阶段传感器断流、起飞直接悬停、陈旧里程计拒绝、边界、超时保持、暂停恢复、识别超时、pass-through 航点推进与最终降落。
+
+## 2026-08-08：动力学终检与高度走廊握手
+
+- B 样条速度、加速度上限改为检查三维向量模长，不再分别检查 XYZ 后允许合速度超限。每次 refine 后重新设置物理上限并再次验收，最多重分配三次；最终仍超限的轨迹直接拒绝发布。
+- 完整赛道设置 `manager/feasibility_tolerance=0.0`，因此 `max_vel/max_acc` 是最终发布轨迹的硬上限；单独 C 区保留原 `0.05` 余量。
+- adapter 在 `use_accel_feedforward=false` 时不再因未发送给 PX4 的 acceleration 字段超限而锁存故障；位置、三维速度、航段高度、非有限值和相邻命令突跳仍执行硬校验。
+- 动态高度走廊消息改为 `[generation, lower, upper]`。EGO 原子应用后在 `/course_mission/flight_height_corridor_applied` 回传同一组数据；任务管理器收到匹配回执前保持悬停，不发布该段目标。
+- 每个完整赛道目标都有独立 `goal_id`，并绑定当前高度走廊 `generation`。EGO 只有在成功发布该目标的 B 样条后，才在 `/course_mission/goal_trajectory_ack` 回传 `[generation, goal_id, trajectory_id]`。adapter 只执行三项完全匹配的轨迹，旧目标重规划不能冒充新目标。
+- 新增 C++ 回归测试，直接覆盖三维合速度/合加速度超限，以及最多三次可行性重定时后的拒绝边界。
+- 独立 C 区默认 `enable_tracking_error_replan=false`，保持此前实飞行为；完整赛道仍显式设置为 `true`。
+
+## 2026-08-09：截至当前的实现汇总
+
+本节记录当前代码的最终行为，便于实飞前核对。上面的日期章节保留问题定位和演进过程。
+
+### 1. EGO 到 PX4 的命令链
+
+- `position_cmd_adapter` 已取消原来的位置二次积分限速。EGO 命令新鲜、有限、没有突跳且满足高度和三维速度限制时，adapter 直接转发 EGO 的 position/velocity；不再自行生成第二条位置轨迹，因此不会因为 adapter 积分滞后在目标高度处继续下降。
+- `use_accel_feedforward=false` 时，acceleration 不会发送给 PX4，也不会单独因为该字段超限而锁存故障；启用加速度前馈后才检查并发送 acceleration。
+- 非有限值、全局高度越界、当前航段高度越界、三维速度超限、位置/速度突跳仍会触发 adapter 故障悬停。完整赛道默认数值容差为 `0.01`。
+- 命令断流时，adapter 使用新鲜且合法的 MAVROS 实际位姿建立悬停点；无法取得可靠 odom 时不会伪造新位置。
+
+主要代码：`src/ego/ego_bringup/scripts/position_cmd_to_mavros_local.py`。
+
+### 2. stop 航点必须真正停稳
+
+- 完整赛道的 `stop` 航点不再只检查位置误差。默认还要求水平速度不超过 `0.10m/s`、垂直速度绝对值不超过 `0.05m/s`，并与位置条件一起连续满足该航点的 `settle_time` 后才进入下一点。
+- 速度取自同一帧 `/Odometry.twist`，必须有限且新鲜；速度无效时不能判定 stop 航点完成。
+- 每个航点可以用 `stop_horizontal_speed_max`、`stop_vertical_speed_max` 单独覆盖默认值。`pass_through` 航点不要求停车，但必须等实际无人机越过中心平面后才能切换下一点。
+
+主要代码：`src/ego/ego_bringup/scripts/course_mission_manager.py`。
+
+### 3. 逐航段动态高度走廊
+
+- 完整赛道每段使用相邻起点高度和目标高度计算允许范围：
+
+```text
+lower = min(start_z, goal_z) - height_corridor_margin
+upper = max(start_z, goal_z) + height_corridor_margin
+```
+
+  然后裁剪到全局 `flight_z_min/flight_z_max`。默认余量 `height_corridor_margin=0.12m`。
+- 走廊命令格式为 `[generation, lower, upper]`。EGO 原子应用后回传相同 generation 和边界；任务管理器收到完全匹配的确认前保持悬停，不发送本段目标。
+- adapter 同时执行已确认走廊的最终保护。任务目标携带当前走廊 generation；EGO 成功发布该目标的 B 样条后，回传同一 generation 和实际 `trajectory_id`。adapter 只有收到这对明确对应关系，并看到相同 ID 的合法 `READY` 命令后，才开始本段飞行。
+- 旧轨迹的终点悬停、旧目标产生的新重规划轨迹，以及其他 generation 的确认都不能解除等待。如果 EGO 拒绝新目标或新 B 样条，adapter 会继续悬停，任务在 `goal_activation_timeout` 内报告激活失败。
+
+主要代码：`course_mission_manager.py`、`grid_map.cpp`、`position_cmd_to_mavros_local.py`。
+
+### 3.1 航段与轨迹绑定补强（2026-08-09）
+
+- 不再使用“`trajectory_id` 与旧值不同”作为新航点已经生效的依据，因为 EGO 对旧目标进行普通重规划时也会增加该编号。
+- 新增 `/course_mission/goal_trajectory_ack`，消息内容为 `[高度走廊 generation, 目标 goal_id, 轨迹 trajectory_id]`。录包脚本已加入该话题。
+- 新增测试覆盖：旧目标产生新的 trajectory ID 仍不能放行；只有当前 generation 的确认和同 ID 命令才能放行；非 `READY` 命令仍不能放行。
+- 完整赛道 launch 默认启用该握手；单独 C 区两个确认话题都为空，保持原有启动行为。
+
+### 3.2 完整任务专用目标消息（2026-08-09）
+
+- 实飞 bag 证明 `rospy` 会在发布时重写顶层 `PoseStamped.header.seq`，因此该字段不能承载航段 generation；旧实现会造成走廊编号和目标编号失配，adapter 持续悬停。
+- 新增 `traj_utils/CourseGoal`，使用独立 `uint64 generation`，并携带局部目标 `x/y/z/yaw`。完整任务改用 `/course_mission/goal`；独立 C 区和 RViz 继续使用 `/move_base_simple/goal`。
+- EGO 还会核对目标 generation 与 GridMap 已应用的高度走廊 generation。跨话题乱序时拒绝当前目标，任务管理器后续重发，不能在错误高度约束下规划。
+- 新增真实 ROS publisher/subscriber 测试，确认 `Header.seq` 被改写时独立 generation 仍原样传输。
+
+### 4. 障碍膨胀和飞行高度
+
+- 障碍膨胀支持 XY 圆形、Z 向柱状核，避免旧方形核在水平对角线额外放大。`obstacles_inflation` 表示真实 XY 膨胀半径。
+- 垂直膨胀改为按米配置的 `grid_map/vertical_inflation`，再根据地图分辨率换算体素格数；当前完整赛道默认 `0.10m`。
+- 独立 C 区继续使用固定规划高度带；完整赛道使用较宽的全局高度带，再由每一航段的动态走廊收窄。航点 z 是有意设计的飞行高度，不应直接使用手持录点时偶然产生的高度。
+
+主要代码：`src/ego/planner/plan_env/src/grid_map.cpp` 和 `full_course_mission.launch`。
+
+### 5. 实际状态偏离规划轨迹后的纠偏
+
+- 完整赛道默认启用跟踪偏差重规划。实际 odom 与规划时间状态的总误差超过 `0.15m`，或横向误差超过 `0.12m`，持续 `0.4s` 后，从实际 odom 位置和有效速度重新规划；默认冷却时间 `1.0s`。
+- 这是重新规划，不是立即悬停。目的是防止飞机沿轨迹超前或横向偏离后，EGO 仍从旧的规划时间位置进行碰撞预测。
+- 独立 C 区默认关闭该功能，保持此前已经实飞验证过的行为；需要验证后再显式开启。
+
+主要代码：`src/ego/planner/plan_manage/src/ego_replan_fsm.cpp`。
+
+### 6. B 样条动力学硬限制
+
+- 可行性检查使用三维速度和三维加速度向量模长，不再分别检查 XYZ 单轴。
+- 不可行轨迹最多进行三次时间重分配，每次重建 B 样条后重新设置物理限制并重新检查；三次后仍超限则在发布前拒绝。
+- 完整赛道当前默认 `max_vel=0.30m/s`、`max_acc=0.20m/s^2`、`feasibility_tolerance=0.0`。独立 C 区参数由其 launch 单独配置，不要把两套启动摘要混用。
+- 终点短 B 样条仍使用 `terminal_retime_distance` 和 `terminal_time_scale` 重定时，但最终必须通过上述三维动力学终检。
+
+主要代码：`uniform_bspline.cpp`、`planner_manager.cpp` 和 `feasibility_refinement.h`。
+
+### 7. 完整赛道和安全状态
+
+- 新增 map 航点队列任务：`run_full_course_mission.sh`、`full_course_mission.launch`、`course_mission_manager.py`。A/B/C/D 使用同一套通用状态机和有序航点，支持 `stop`、`pass_through`、`recognize`、`land`。
+- 正式任务同时要求航点 YAML 中 `mission_enabled: true` 和命令行 `control_approved:=true`，缺一不可。
+- 起飞和任务飞行持续检查 MAVROS odom、FAST-LIO odom/速度、注册点云、OFFBOARD 和 armed 状态。FAST-LIO epoch 变化、关键输入持续断流等情况进入不可自动恢复的 `SENSOR_FAULT_HOLD`。
+- 临时全局定位失效使用可恢复 `PAUSE_HOLD`；切出 OFFBOARD、进入 LAND/DONE 时停止 EGO。普通 `FAILED` 本身不永久停止 EGO，但随后退出 OFFBOARD 仍会触发停止。
+
+### 8. 录包、文档和测试
+
+- `record_c_zone_bag.sh` 已加入 `/cloud_registered_body`、全局定位状态/位姿/变换、完整任务状态、当前航点、高度走廊和识别话题；脚本仍只保存 rosbag，任务终端日志由任务启动脚本单独保存。
+- 新场地建图、地图固化、影子定位、录点、重复性验证和正式实飞流程记录在 `NEW_VENUE_FULL_WORKFLOW.md`；完整赛道配置说明记录在 `FULL_COURSE_MISSION.md`。
+- 当前 Release 编译通过；任务管理器 `20` 项、adapter `14` 项、录点脚本 `3` 项、B 样条/可行性 C++ 测试和真实 ROS 传输测试均通过。完整赛道 launch 使用 `small_field_v1` 文件完成参数展开验证。
+- 本轮修改没有自动更改任何 PX4 参数。PX4 外部位置/速度融合配置仍需通过地面检查和 ULog 单独确认。
+
+## 2026-08-09：修复轨迹结束时的误报故障
+
+- 实飞 `c_zone_20260809_204202.bag` 中，飞机已到达 EXIT 附近，但最后一条 B 样条结束时 `/position_cmd` 的速度从约 `0.217m/s` 直接切换为终点保持的零速度。adapter 把这次正常停车误判为“速度突跳超过 `0.15m/s`”，任务因此进入 `FAILED`，没有加载 VIEW_1。
+- `traj_server` 现在将轨迹执行中的命令标记为 `TRAJECTORY_STATUS_READY`，将同一轨迹结束后的零速度终点保持标记为 `TRAJECTORY_STATUS_COMPLETED`。
+- adapter 只对“同一 trajectory_id、位置仍连续、速度确实归零”的 `COMPLETED` 命令放行。普通 `READY` 速度突跳、不同轨迹 ID 的归零、位置跳变和其他非法状态仍会触发原安全保护。
+- 使用本次 bag 的真实末端数据离线验证：同轨迹 `0.217 -> 0m/s` 可通过；把轨迹 ID 改为其他值后仍会被拒绝。adapter 11 项单元测试和 Release 编译通过。
+
+## 2026-08-09：stop 平滑停车与 pass_through 连续穿越
+
+- `CourseGoal` 新增 `goal_id`、`stop_at_goal` 和终点速度。任务管理器给每个目标分配独立编号，EGO、任务管理器和 adapter 使用 `[高度走廊编号, 目标编号, 轨迹编号]` 三项确认，旧目标的新重规划轨迹不能冒充下一目标。
+- `stop` 目标使用零终点速度。最终局部 B 样条固定最后三个控制点，避免优化器把已生成的停车末端改成自由终点；发布前检查终点位置误差不超过 `0.03m`、速度误差不超过 `0.03m/s`、加速度不超过 `0.05m/s^2`。
+- 所有最终 B 样条在发布前重新检查三维速度、三维加速度和整条轨迹占用情况。不合格的新规划不会覆盖上一条仍在执行的安全轨迹，EGO继续重试。
+- `pass_through` 默认以 `0.12m/s` 指向下一航点穿过中心。连续穿越链预先共用同一高度走廊，切到下一目标时不发布 `force_hold=true`，因此不会主动停在圈中心。
+- `pass_through_speed` 可在单个航点覆盖，但不能超过完整任务的 `max_vel`。独立 C 区仍使用旧目标接口和原来的自由末端优化，不启用完整任务专用的末端固定检查。
+
+## 2026-08-10：穿越点过平面切换与旧目标闭环保护
+
+- 取消距离圈心 `0.30m` 时提前更换目标的做法。提前更换会让新轨迹只约束圈后点，可能绕开圈心，同时令越圈检查提前结束。
+- `pass_through` 现在一直把圈心保持为当前目标。只有实际无人机先出现在圈心平面前方，随后真正越过圈心平面，并且径向误差不超过默认 `0.08m`，任务才加载下一目标。`switch_radius` 不再用于提前判定穿圈成功。
+- 如果实际越过中心平面时径向误差超过允许值，任务进入 `SENSOR_FAULT_HOLD`，不会把绕过圈外误判成穿越成功。允许值可用 `pass_through_lateral_tolerance` 在单个航点覆盖。
+- EGO 拒绝同一高度走廊下比当前 `goal_id` 更旧的目标。adapter 允许热切换前的旧轨迹继续执行，真正收到新轨迹后切换执行编号，此后旧轨迹不能重新接管。
+- 新增 `/position_cmd_adapter/executing_goal`。任务管理器只有同时确认“EGO 已生成当前目标轨迹”和“adapter 已真正执行当前目标轨迹”后，才从 `SEND_GOAL` 进入 `FLYING`。
+- `record_c_zone_bag.sh` 已记录上述执行回执。独立 C 区对应话题保持为空，仍使用原来的目标接口和末端规划行为。
+
+## 2026-08-10：修复飞向 EXIT 途中误悬停和规划失败刷屏
+
+- 这次不能只看成某一帧 `0.187m` 的偶发问题。前一次 `c_zone_20260809_204202.bag` 飞向 EXIT 时，实际位置到规划位置最大约 `0.112m`，没有达到 `tracking_error_replan_distance=0.15m`，所以途中纠偏分支没有触发；飞机到达 EXIT 后，adapter 才把正常终点停车误判成 `0.215m/s` 速度突变。2026-08-10 这次实际与规划差值先超过约 `0.15m`，EGO 启动从实际 odom 重新规划，因此更早暴露位置突跳误报。
+- 根本矛盾是：EGO 的纠偏触发线与 adapter 原来的相邻位置跳变线都是 `0.15m`。一旦纠偏功能真正生效，新轨迹会从实际飞机附近开始，天然可能与已经跑到前面的旧设定点相差超过 `0.15m`；旧 adapter 却没有区分“同一轨迹乱跳”和“从实际位置开始的合法纠偏轨迹”。昨天不是不存在该问题，只是实际跟踪误差没有越过触发线。
+- 实飞 `c_zone_20260810_140904.bag` 中，任务已正常起飞并开始飞向 EXIT。约飞行 4 秒后，EGO 根据实际跟踪误差从轨迹 4 切换到轨迹 5：旧设定点约为 `(0.360, 0.499, 1.391)`，新轨迹起点约为 `(0.196, 0.402, 1.395)`，两者相差约 `0.187m`；但当时 MAVROS 实际位置约为 `(0.223, 0.431, 1.392)`，新轨迹起点距离实际飞机只有约 `0.04m`。
+- 旧 adapter 只比较新命令与旧设定点，把这次正常纠偏误判为 `command position jump 0.187 exceeds 0.150`，随后锁存悬停并令任务进入 `FAILED`。约 23 秒后 PX4 才从 OFFBOARD 切到 POSCTL，这是人工接管后的结果，不是最初悬停原因。
+- adapter 现在区分普通突跳和新轨迹交接：同一轨迹的位置突跳仍会拒绝；新轨迹只有已属于当前任务、MAVROS odom 新鲜、且起点距离实际飞机不超过 `max_replan_start_error=0.15m` 时，才允许修正旧设定点。新轨迹离实际飞机过远仍会锁存故障。
+- 本次终端日志还记录了大量停车轨迹反复生成又被拒绝的情况。停车 B 样条现在直接计算最后三个控制点，使终点位置、零速度和零加速度成为精确约束；可行性优化三次后如果每次所需的额外时间比例不超过 `10%`，完整赛道终点约束轨迹可以继续进行有限次数的小幅延时并再次检查，不放宽速度、加速度或碰撞限制。
+- `UniformBspline::lengthenTime()` 同步更新内部时间间隔，保证延时后的导数和诊断时间一致。
+- 新增 adapter 纠偏交接测试和 B 样条末端状态 C++ 测试。Release 编译、adapter `17` 项测试、ego_planner `4` 项 C++ 测试均通过。
+
+## 2026-08-10：修复 EXIT 停车轨迹无法发布
+
+- 实飞 `c_zone_20260810_142908.bag` 中，任务正常起飞并接受 EXIT，但优化/refine 后的停车 B 样条终点加速度约为 `0.06～0.14m/s^2`，超过 `0.05m/s^2` 终检阈值，因此始终没有轨迹回执，adapter 按设计悬停。
+- 发布前现在根据最终 B 样条的实际 knot 重新解算末端三个控制点，恢复指定终点位置、速度和加速度；随后仍执行三维动力学、全轨迹碰撞、高度走廊和终点状态检查，不放宽任何安全阈值。
+- 完整赛道规划失败重试间隔设为 `0.20s`，避免以 FSM 的 `100Hz` 忙循环刷屏和占用 CPU；独立 C 区默认仍为 `0`，行为不变。
+- Release 编译、非均匀 knot 末端恢复测试、动力学测试、40 项 Python 单元测试和真实 ROS 目标消息传输测试通过。
+
+## 2026-08-10：修复紧急停车恢复轨迹的速度突跳误报
+
+- 实飞 `c_zone_20260810_145423.bag` 证明停车末端修复有效：EXIT 的首条轨迹立即通过终检并发布，不再出现终点加速度拒绝。
+- EGO 在障碍前紧急停车期间先产生未确认轨迹 11，adapter 正确输出零速度悬停；但内部速度基线仍保留悬停前约 `0.23m/s`，恢复轨迹 12 的实际起始速度仅约 `0.017m/s`，因此被错误计算为 `0.213m/s` 速度跳变并触发任务失败。
+- adapter 进入未确认轨迹等待或命令超时悬停时，现在以新鲜 MAVROS 实际位置和零速度重置验证基线，并清除旧轨迹 ID。下一条已确认恢复轨迹仍需满足位置、速度、走廊和任务编号检查。
+- 新增对应恢复测试；adapter、任务管理器和录点脚本共 41 项 Python 单元测试通过。
+
+## 2026-08-10：修复 VIEW_1 转向后无法生成穿圈轨迹
+
+- 实飞 `c_zone_20260810_160137.bag` 正常到达 EXIT 和 VIEW_1，并将机头转到圈的方向。任务随后正确发送 `RING_CENTER`：`generation=3`、`goal_id=3`、`stop=false`、通过速度约 `0.12m/s`。
+- EGO 能找到无碰撞候选路线，但三次时间调整后仍有一个末端速度控制量约为 `0.32m/s`，超过完整赛道 `0.30m/s` 硬上限约 `4%～8%`。旧代码的最后小幅延时只允许零终点速度的停车轨迹使用，因此所有穿越轨迹均被拒绝，adapter 没有收到 generation 3 的轨迹回执，任务在 `5s` 后按设计进入 `SENSOR_FAULT_HOLD`。
+- 最后延时现在同时支持停车和连续穿越轨迹。每次延时后恢复指定的终点位置、速度和加速度，再重新检查整条轨迹的三维速度、三维加速度、碰撞和高度；最多尝试三次，单次所需比例不得超过 `1.10`，累计延时不得超过 `1.25`，仍不合格就继续拒绝发布。
+- 使用同一实飞 bag 在隔离 ROS master 中回放验证：RING_CENTER 轨迹通常经过两次小幅延时、累计约 `1.08～1.11` 倍后通过检查，随后持续发布 `generation=3` 的有效轨迹回执，不再出现原来的“5 秒内没有任何穿圈轨迹”问题。
+- 单元测试覆盖了非零穿越速度在延时后的保持，以及末端单段略超速经有限延时后变为合规；Release 编译、5 项末端状态测试和 2 项可行性重算测试通过。实体圈净空仍需下一次低风险实飞确认，不能仅凭离线回放证明桨尖余量充足。
+
+## 2026-08-10：固定穿越航向、缩短末段时间并强制经过圈心
+
+- 新增航点属性 `hold_entry_yaw: true`。任务切入该 `pass_through` 航段时，从新鲜 MAVROS odom 记录无人机当时已经对准的真实航向；后续该航段所有 B 样条都携带固定航向，traj_server 不再按旧轨迹切线重新计算 yaw。该行为完全由属性控制，与 `RING_CENTER` 等航点名称无关。
+- `CourseGoal` 增加前方航点信息。对于 CENTER/AFTER 组合，CENTER 不再是 EGO 的轨迹终点：EGO 一次规划到 AFTER，并把 CENTER 放入全局参考路线作为必须经过的中间点。因此距离 CENTER 小于 `thresh_no_replan_meter=0.5m` 时仍会继续按前方路线飞行和重规划，不会在圈心前结束轨迹。
+- 每次发布穿越 B 样条前，EGO 检查轨迹是否真正越过 CENTER 法平面，以及越过时距离中心是否不超过 `pass_through_lateral_tolerance`。绕开圈心的候选轨迹不会发布，上一条仍安全的轨迹继续执行并重试规划。
+- 新增 `manager/pass_through_retime_distance=1.0m` 和 `manager/pass_through_time_scale=1.2`。短距离且终点速度非零的穿越轨迹单独按速度、加速度重新计算时间，避免约 `0.5m` 被固定分配约 `12s`；最终仍必须通过三维速度、加速度和碰撞检查。
+- 当前 `small_field_v1` 的穿越点已设置 `hold_entry_yaw: true`。Release 编译通过；任务管理器 21 项、adapter 18 项、录点 3 项、真实 ROS 消息传输 1 项以及相关 C++ 测试全部通过。完整任务使用实际地图和航点文件成功展开为 6 个节点。

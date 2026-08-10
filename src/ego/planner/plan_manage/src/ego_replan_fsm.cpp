@@ -1,5 +1,6 @@
 
 #include <plan_manage/ego_replan_fsm.h>
+#include <plan_manage/pass_through_constraint.h>
 
 namespace ego_planner
 {
@@ -12,6 +13,16 @@ namespace ego_planner
     have_odom_ = false;
     have_valid_velocity_ = false;
     emergency_stop_ready_since_ = ros::Time(0);
+    tracking_error_since_ = ros::Time(0);
+    last_tracking_error_replan_ = ros::Time(0);
+    active_goal_generation_ = 0;
+    active_goal_id_ = 0;
+    last_course_planning_failure_ = ros::Time(0);
+    stop_at_goal_ = true;
+    hold_course_yaw_ = false;
+    has_pass_through_constraint_ = false;
+    course_yaw_ = 0.0;
+    pass_through_tolerance_ = 0.0;
     odom_vel_.setZero();
     have_recv_pre_agent_ = false;
 
@@ -28,11 +39,45 @@ namespace ego_planner
     nh.param("fsm/velocity_timeout", velocity_timeout_, 0.3);
     nh.param("fsm/emergency_stop_speed_threshold", emergency_stop_speed_threshold_, 0.1);
     nh.param("fsm/emergency_stop_settle_time", emergency_stop_settle_time_, 0.5);
+    nh.param("fsm/enable_tracking_error_replan", enable_tracking_error_replan_, false);
+    nh.param("fsm/tracking_error_replan_distance", tracking_error_replan_distance_, 0.15);
+    nh.param("fsm/tracking_lateral_error_replan_distance",
+             tracking_lateral_error_replan_distance_, 0.12);
+    nh.param("fsm/tracking_error_replan_settle_time",
+             tracking_error_replan_settle_time_, 0.4);
+    nh.param("fsm/tracking_error_replan_cooldown", tracking_error_replan_cooldown_, 1.0);
+    nh.param<std::string>("fsm/course_goal_topic", course_goal_topic_, "");
+    nh.param<std::string>("fsm/goal_trajectory_ack_topic", goal_trajectory_ack_topic_, "");
+    nh.param("fsm/course_planning_failure_retry_interval",
+             course_planning_failure_retry_interval_, 0.0);
+    if (!std::isfinite(course_planning_failure_retry_interval_) ||
+        course_planning_failure_retry_interval_ < 0.0)
+    {
+      ROS_FATAL("Invalid course planning failure retry interval: %.3f",
+                course_planning_failure_retry_interval_);
+      ros::shutdown();
+      return;
+    }
+    if (enable_tracking_error_replan_ &&
+        (!std::isfinite(tracking_error_replan_distance_) ||
+         !std::isfinite(tracking_lateral_error_replan_distance_) ||
+         !std::isfinite(tracking_error_replan_settle_time_) ||
+         !std::isfinite(tracking_error_replan_cooldown_) ||
+         tracking_error_replan_distance_ <= 0.0 ||
+         tracking_lateral_error_replan_distance_ <= 0.0 ||
+         tracking_error_replan_settle_time_ <= 0.0 ||
+         tracking_error_replan_cooldown_ < 0.0))
+    {
+      ROS_FATAL("Invalid tracking-error replanning configuration.");
+      ros::shutdown();
+      return;
+    }
 
     have_trigger_ = !flag_realworld_experiment_;
 
     nh.param("fsm/waypoint_num", waypoint_num_, -1);
     nh.param("fsm/manual_target_z", manual_target_z_, 0.5);
+    nh.param("fsm/use_goal_z", use_goal_z_, false);
     for (int i = 0; i < waypoint_num_; i++)
     {
       nh.param("fsm/waypoint" + to_string(i) + "_x", waypoints_[i][0], -1.0);
@@ -67,10 +112,20 @@ namespace ego_planner
 
     bspline_pub_ = nh.advertise<traj_utils::Bspline>("planning/bspline", 10);
     data_disp_pub_ = nh.advertise<traj_utils::DataDisp>("planning/data_display", 100);
+    if (!goal_trajectory_ack_topic_.empty())
+      goal_trajectory_ack_pub_ = nh.advertise<std_msgs::UInt64MultiArray>(goal_trajectory_ack_topic_, 10);
 
     if (target_type_ == TARGET_TYPE::MANUAL_TARGET)
     {
-      waypoint_sub_ = nh.subscribe("/move_base_simple/goal", 1, &EGOReplanFSM::waypointCallback, this);
+      if (course_goal_topic_.empty())
+      {
+        waypoint_sub_ = nh.subscribe("/move_base_simple/goal", 1, &EGOReplanFSM::waypointCallback, this);
+      }
+      else
+      {
+        waypoint_sub_ = nh.subscribe(course_goal_topic_, 1, &EGOReplanFSM::courseGoalCallback, this);
+        ROS_WARN("EGO using generation-safe course goal topic: %s", course_goal_topic_.c_str());
+      }
     }
     else if (target_type_ == TARGET_TYPE::PRESET_TARGET)
     {
@@ -164,16 +219,33 @@ namespace ego_planner
     // }
   }
 
-  void EGOReplanFSM::planNextWaypoint(const Eigen::Vector3d next_wp)
+  bool EGOReplanFSM::planNextWaypoint(const Eigen::Vector3d next_wp,
+                                      const Eigen::Vector3d &terminal_velocity,
+                                      bool stop_at_goal,
+                                      const std::vector<Eigen::Vector3d> &required_waypoints)
   {
+    tracking_error_since_ = ros::Time(0);
     if (!velocityStateValid(ros::Time::now()))
     {
       ROS_ERROR_THROTTLE(1.0, "Refusing a new EGO trajectory: odometry velocity is invalid or stale.");
-      return;
+      return false;
     }
 
     bool success = false;
-    success = planner_manager_->planGlobalTraj(odom_pos_, odom_vel_, Eigen::Vector3d::Zero(), next_wp, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
+    if (required_waypoints.empty())
+    {
+      success = planner_manager_->planGlobalTraj(
+          odom_pos_, odom_vel_, Eigen::Vector3d::Zero(), next_wp,
+          terminal_velocity, Eigen::Vector3d::Zero());
+    }
+    else
+    {
+      std::vector<Eigen::Vector3d> route = required_waypoints;
+      route.push_back(next_wp);
+      success = planner_manager_->planGlobalTrajWaypoints(
+          odom_pos_, odom_vel_, Eigen::Vector3d::Zero(), route,
+          terminal_velocity, Eigen::Vector3d::Zero());
+    }
 
     // visualization_->displayGoalPoint(next_wp, Eigen::Vector4d(0, 0.5, 0.5, 1), 0.3, 0);
 
@@ -190,7 +262,8 @@ namespace ego_planner
         gloabl_traj[i] = planner_manager_->global_data_.global_traj_.evaluate(i * step_size_t);
       }
 
-      end_vel_.setZero();
+      end_vel_ = terminal_velocity;
+      stop_at_goal_ = stop_at_goal;
       have_target_ = true;
       have_new_target_ = true;
 
@@ -209,10 +282,12 @@ namespace ego_planner
 
       // visualization_->displayGoalPoint(end_pt_, Eigen::Vector4d(1, 0, 0, 1), 0.3, 0);
       visualization_->displayGlobalPathList(gloabl_traj, 0.1, 0);
+      return true;
     }
     else
     {
       ROS_ERROR("Unable to generate global trajectory!");
+      return false;
     }
   }
 
@@ -225,16 +300,193 @@ namespace ego_planner
 
   void EGOReplanFSM::waypointCallback(const geometry_msgs::PoseStampedPtr &msg)
   {
-    if (msg->pose.position.z < -0.1)
+    if (!std::isfinite(msg->pose.position.x) || !std::isfinite(msg->pose.position.y) ||
+        !std::isfinite(msg->pose.position.z) || msg->pose.position.z < -0.1)
       return;
 
     cout << "Triggered!" << endl;
     // trigger_ = true;
     init_pt_ = odom_pos_;
 
-    Eigen::Vector3d end_wp(msg->pose.position.x, msg->pose.position.y, manual_target_z_);
+    const double target_z = use_goal_z_ ? msg->pose.position.z : manual_target_z_;
+    Eigen::Vector3d end_wp(msg->pose.position.x, msg->pose.position.y, target_z);
 
-    planNextWaypoint(end_wp);
+    if (planNextWaypoint(end_wp))
+    {
+      active_goal_generation_ = 0;
+      active_goal_id_ = 0;
+      hold_course_yaw_ = false;
+      has_pass_through_constraint_ = false;
+    }
+  }
+
+  void EGOReplanFSM::courseGoalCallback(const traj_utils::CourseGoalConstPtr &msg)
+  {
+    if (msg->generation == 0)
+    {
+      ROS_ERROR_THROTTLE(1.0, "Rejecting course goal with generation=0.");
+      return;
+    }
+    if (msg->goal_id == 0)
+    {
+      ROS_ERROR_THROTTLE(1.0, "Rejecting course goal with goal_id=0.");
+      return;
+    }
+    if (msg->header.frame_id != "world")
+    {
+      ROS_ERROR_THROTTLE(1.0, "Rejecting course goal in frame '%s'; expected 'world'.",
+                         msg->header.frame_id.c_str());
+      return;
+    }
+    if (!std::isfinite(msg->x) || !std::isfinite(msg->y) ||
+        !std::isfinite(msg->z) || !std::isfinite(msg->yaw) ||
+        !std::isfinite(msg->terminal_velocity_x) ||
+        !std::isfinite(msg->terminal_velocity_y) ||
+        !std::isfinite(msg->terminal_velocity_z) || msg->z < -0.1)
+    {
+      ROS_ERROR_THROTTLE(1.0, "Rejecting non-finite or invalid course goal.");
+      return;
+    }
+    if (msg->has_lookahead &&
+        (!std::isfinite(msg->lookahead_x) ||
+         !std::isfinite(msg->lookahead_y) ||
+         !std::isfinite(msg->lookahead_z) ||
+         !std::isfinite(msg->lookahead_terminal_velocity_x) ||
+         !std::isfinite(msg->lookahead_terminal_velocity_y) ||
+         !std::isfinite(msg->lookahead_terminal_velocity_z) ||
+         !std::isfinite(msg->pass_through_tolerance) ||
+         msg->pass_through_tolerance <= 0.0))
+    {
+      ROS_ERROR_THROTTLE(1.0, "Rejecting invalid pass-through lookahead.");
+      return;
+    }
+    if (msg->has_lookahead && msg->stop_at_goal)
+    {
+      ROS_ERROR_THROTTLE(1.0, "Rejecting stop course goal with pass-through lookahead.");
+      return;
+    }
+
+    const uint64_t corridor_generation =
+        planner_manager_->grid_map_->getActiveFlightHeightCorridorGeneration();
+    if (msg->generation != corridor_generation)
+    {
+      ROS_WARN_THROTTLE(1.0,
+                        "Waiting for matching flight corridor before accepting course goal: "
+                        "goal_generation=%lu corridor_generation=%lu",
+                        static_cast<unsigned long>(msg->generation),
+                        static_cast<unsigned long>(corridor_generation));
+      return;
+    }
+    if (msg->generation < active_goal_generation_ ||
+        (msg->generation == active_goal_generation_ &&
+         msg->goal_id < active_goal_id_))
+    {
+      ROS_WARN_THROTTLE(
+          1.0,
+          "Rejecting stale course goal: generation=%lu goal_id=%lu; "
+          "active_generation=%lu active_goal_id=%lu.",
+          static_cast<unsigned long>(msg->generation),
+          static_cast<unsigned long>(msg->goal_id),
+          static_cast<unsigned long>(active_goal_generation_),
+          static_cast<unsigned long>(active_goal_id_));
+      return;
+    }
+
+    cout << "Triggered course goal generation " << msg->generation << "!" << endl;
+    init_pt_ = odom_pos_;
+
+    const double target_z = use_goal_z_ ? msg->z : manual_target_z_;
+    const Eigen::Vector3d end_wp(msg->x, msg->y, target_z);
+    const Eigen::Vector3d terminal_velocity(
+        msg->terminal_velocity_x, msg->terminal_velocity_y,
+        msg->terminal_velocity_z);
+    if (terminal_velocity.norm() > planner_manager_->pp_.max_vel_ + 1e-6)
+    {
+      ROS_ERROR_THROTTLE(1.0,
+                         "Rejecting course goal terminal speed %.3fm/s above %.3fm/s.",
+                         terminal_velocity.norm(), planner_manager_->pp_.max_vel_);
+      return;
+    }
+    if (msg->stop_at_goal && terminal_velocity.norm() > 1e-6)
+    {
+      ROS_ERROR_THROTTLE(1.0, "Rejecting stop course goal with nonzero terminal velocity.");
+      return;
+    }
+    const Eigen::Vector3d planning_end = msg->has_lookahead
+                                             ? Eigen::Vector3d(
+                                                   msg->lookahead_x,
+                                                   msg->lookahead_y,
+                                                   msg->lookahead_z)
+                                             : end_wp;
+    const Eigen::Vector3d planning_terminal_velocity =
+        msg->has_lookahead
+            ? Eigen::Vector3d(msg->lookahead_terminal_velocity_x,
+                              msg->lookahead_terminal_velocity_y,
+                              msg->lookahead_terminal_velocity_z)
+            : terminal_velocity;
+    const bool planning_stop_at_goal =
+        msg->has_lookahead ? msg->lookahead_stop_at_goal : msg->stop_at_goal;
+    if (planning_terminal_velocity.norm() > planner_manager_->pp_.max_vel_ + 1e-6)
+    {
+      ROS_ERROR_THROTTLE(
+          1.0, "Rejecting lookahead terminal speed %.3fm/s above %.3fm/s.",
+          planning_terminal_velocity.norm(), planner_manager_->pp_.max_vel_);
+      return;
+    }
+    if (planning_stop_at_goal && planning_terminal_velocity.norm() > 1e-6)
+    {
+      ROS_ERROR_THROTTLE(
+          1.0, "Rejecting stop lookahead with nonzero terminal velocity.");
+      return;
+    }
+    const Eigen::Vector3d pass_direction = planning_end - end_wp;
+    if (msg->has_lookahead && pass_direction.norm() < 1e-3)
+    {
+      ROS_ERROR_THROTTLE(1.0, "Rejecting pass-through lookahead overlapping its center.");
+      return;
+    }
+    if (active_goal_generation_ == msg->generation &&
+        active_goal_id_ == msg->goal_id &&
+        (end_pt_ - planning_end).norm() < 1e-6 &&
+        (end_vel_ - planning_terminal_velocity).norm() < 1e-6 &&
+        stop_at_goal_ == planning_stop_at_goal &&
+        hold_course_yaw_ == msg->hold_yaw &&
+        (!msg->hold_yaw || std::fabs(course_yaw_ - msg->yaw) < 1e-6) &&
+        has_pass_through_constraint_ == msg->has_lookahead &&
+        (!msg->has_lookahead ||
+         ((pass_through_center_ - end_wp).norm() < 1e-6 &&
+          std::fabs(pass_through_tolerance_ -
+                    msg->pass_through_tolerance) < 1e-6)))
+    {
+      return;
+    }
+    std::vector<Eigen::Vector3d> required_waypoints;
+    if (msg->has_lookahead)
+      required_waypoints.push_back(end_wp);
+    if (planNextWaypoint(planning_end, planning_terminal_velocity,
+                         planning_stop_at_goal, required_waypoints))
+    {
+      active_goal_generation_ = msg->generation;
+      active_goal_id_ = msg->goal_id;
+      hold_course_yaw_ = msg->hold_yaw;
+      course_yaw_ = msg->yaw;
+      has_pass_through_constraint_ = msg->has_lookahead;
+      if (msg->has_lookahead)
+      {
+        pass_through_center_ = end_wp;
+        pass_through_direction_ = pass_direction.normalized();
+        pass_through_tolerance_ = msg->pass_through_tolerance;
+      }
+      last_course_planning_failure_ = ros::Time(0);
+      ROS_WARN("EGO accepted course goal: generation=%lu goal_id=%lu target=(%.3f, %.3f, %.3f) "
+               "yaw=%.1fdeg hold_yaw=%s stop=%s terminal_speed=%.3fm/s lookahead=%s",
+               static_cast<unsigned long>(active_goal_generation_),
+               static_cast<unsigned long>(active_goal_id_), msg->x, msg->y,
+               target_z, msg->yaw * 180.0 / M_PI,
+               msg->hold_yaw ? "true" : "false",
+               msg->stop_at_goal ? "true" : "false", terminal_velocity.norm(),
+               msg->has_lookahead ? "true" : "false");
+    }
   }
 
   void EGOReplanFSM::stopCallback(const std_msgs::EmptyConstPtr &)
@@ -245,6 +497,12 @@ namespace ego_planner
     have_trigger_ = false;
     flag_escape_emergency_ = false;
     emergency_stop_ready_since_ = ros::Time(0);
+    tracking_error_since_ = ros::Time(0);
+    active_goal_generation_ = 0;
+    active_goal_id_ = 0;
+    hold_course_yaw_ = false;
+    has_pass_through_constraint_ = false;
+    last_course_planning_failure_ = ros::Time(0);
 
     if (exec_state_ != WAIT_TARGET)
       changeFSMExecState(WAIT_TARGET, "STOP");
@@ -253,6 +511,27 @@ namespace ego_planner
       ROS_WARN("EGO target cancelled; replanning stopped.");
     else
       ROS_WARN("EGO stop received with no active target.");
+  }
+
+  void EGOReplanFSM::publishGoalTrajectoryAck(int64_t trajectory_id)
+  {
+    if (goal_trajectory_ack_topic_.empty() || active_goal_generation_ == 0 ||
+        active_goal_id_ == 0)
+      return;
+    if (trajectory_id <= 0)
+    {
+      ROS_ERROR("Refusing invalid goal trajectory acknowledgement: generation=%lu trajectory_id=%ld",
+                static_cast<unsigned long>(active_goal_generation_), static_cast<long>(trajectory_id));
+      return;
+    }
+
+    std_msgs::UInt64MultiArray ack;
+    ack.data = {active_goal_generation_, active_goal_id_,
+                static_cast<uint64_t>(trajectory_id)};
+    goal_trajectory_ack_pub_.publish(ack);
+    ROS_WARN("EGO goal trajectory ready: generation=%lu goal_id=%lu trajectory_id=%ld",
+             static_cast<unsigned long>(active_goal_generation_),
+             static_cast<unsigned long>(active_goal_id_), static_cast<long>(trajectory_id));
   }
 
   void EGOReplanFSM::odometryCallback(const nav_msgs::OdometryConstPtr &msg)
@@ -548,15 +827,28 @@ namespace ego_planner
       {
         if (have_odom_ && have_target_ && have_trigger_ && velocityStateValid(ros::Time::now()))
         {
+          const ros::Time planning_now = ros::Time::now();
+          if (active_goal_id_ > 0 && course_planning_failure_retry_interval_ > 0.0 &&
+              !last_course_planning_failure_.isZero())
+          {
+            const double elapsed = (planning_now - last_course_planning_failure_).toSec();
+            if (elapsed >= 0.0 && elapsed < course_planning_failure_retry_interval_)
+              break;
+            if (elapsed < 0.0)
+              last_course_planning_failure_ = ros::Time(0);
+          }
           bool success = planFromGlobalTraj(10); // zx-todo
           if (success)
           {
+            last_course_planning_failure_ = ros::Time(0);
             changeFSMExecState(EXEC_TRAJ, "FSM");
 
             publishSwarmTrajs(true);
           }
           else
           {
+            if (active_goal_id_ > 0)
+              last_course_planning_failure_ = planning_now;
             ROS_ERROR("Failed to generate the first trajectory!!!");
             changeFSMExecState(SEQUENTIAL_START, "FSM");
           }
@@ -583,15 +875,29 @@ namespace ego_planner
       // start_yaw_(0)         = atan2(rot_x(1), rot_x(0));
       // start_yaw_(1) = start_yaw_(2) = 0.0;
 
+      const ros::Time planning_now = ros::Time::now();
+      if (active_goal_id_ > 0 && course_planning_failure_retry_interval_ > 0.0 &&
+          !last_course_planning_failure_.isZero())
+      {
+        const double elapsed = (planning_now - last_course_planning_failure_).toSec();
+        if (elapsed >= 0.0 && elapsed < course_planning_failure_retry_interval_)
+          break;
+        if (elapsed < 0.0)
+          last_course_planning_failure_ = ros::Time(0);
+      }
+
       bool success = planFromGlobalTraj(10); // zx-todo
       if (success)
       {
+        last_course_planning_failure_ = ros::Time(0);
         changeFSMExecState(EXEC_TRAJ, "FSM");
         flag_escape_emergency_ = true;
         publishSwarmTrajs(false);
       }
       else
       {
+        if (active_goal_id_ > 0)
+          last_course_planning_failure_ = planning_now;
         changeFSMExecState(GEN_NEW_TRAJ, "FSM");
       }
       break;
@@ -599,14 +905,27 @@ namespace ego_planner
 
     case REPLAN_TRAJ:
     {
+      const ros::Time planning_now = ros::Time::now();
+      if (active_goal_id_ > 0 && course_planning_failure_retry_interval_ > 0.0 &&
+          !last_course_planning_failure_.isZero())
+      {
+        const double elapsed = (planning_now - last_course_planning_failure_).toSec();
+        if (elapsed >= 0.0 && elapsed < course_planning_failure_retry_interval_)
+          break;
+        if (elapsed < 0.0)
+          last_course_planning_failure_ = ros::Time(0);
+      }
 
       if (planFromCurrentTraj(1))
       {
+        last_course_planning_failure_ = ros::Time(0);
         changeFSMExecState(EXEC_TRAJ, "FSM");
         publishSwarmTrajs(false);
       }
       else
       {
+        if (active_goal_id_ > 0)
+          last_course_planning_failure_ = planning_now;
         changeFSMExecState(REPLAN_TRAJ, "FSM");
       }
 
@@ -622,6 +941,59 @@ namespace ego_planner
       t_cur = min(info->duration_, t_cur);
 
       Eigen::Vector3d pos = info->position_traj_.evaluateDeBoorT(t_cur);
+
+      if (enable_tracking_error_replan_ && velocityStateValid(time_now))
+      {
+        const Eigen::Vector3d tracking_delta = odom_pos_ - pos;
+        const double tracking_error = tracking_delta.norm();
+        const Eigen::Vector3d planned_velocity =
+            info->velocity_traj_.evaluateDeBoorT(t_cur);
+        double lateral_error = tracking_error;
+        if (planned_velocity.norm() > 1e-3)
+        {
+          const Eigen::Vector3d tangent = planned_velocity.normalized();
+          lateral_error =
+              (tracking_delta - tracking_delta.dot(tangent) * tangent).norm();
+        }
+        const bool error_exceeded =
+            tracking_error > tracking_error_replan_distance_ ||
+            lateral_error > tracking_lateral_error_replan_distance_;
+
+        if (!error_exceeded)
+        {
+          tracking_error_since_ = ros::Time(0);
+        }
+        else if (tracking_error_since_.isZero())
+        {
+          tracking_error_since_ = time_now;
+        }
+        else if ((time_now - tracking_error_since_).toSec() >=
+                     tracking_error_replan_settle_time_ &&
+                 (last_tracking_error_replan_.isZero() ||
+                  (time_now - last_tracking_error_replan_).toSec() >=
+                      tracking_error_replan_cooldown_))
+        {
+          ROS_WARN("Actual state departed from planned trajectory: total=%.3fm lateral=%.3fm; replanning from odometry.",
+                   tracking_error, lateral_error);
+          last_tracking_error_replan_ = time_now;
+          tracking_error_since_ = ros::Time(0);
+          if (planFromGlobalTraj(3))
+          {
+            changeFSMExecState(EXEC_TRAJ, "TRACKING");
+            publishSwarmTrajs(false);
+          }
+          else
+          {
+            ROS_ERROR("Tracking-error correction failed; retrying from actual odometry.");
+            changeFSMExecState(GEN_NEW_TRAJ, "TRACKING");
+          }
+          break;
+        }
+      }
+      else
+      {
+        tracking_error_since_ = ros::Time(0);
+      }
 
       /* && (end_pt_ - pos).norm() < 0.5 */
       if ((target_type_ == TARGET_TYPE::PRESET_TARGET) &&
@@ -843,9 +1215,44 @@ namespace ego_planner
 
     getLocalTarget();
 
-    bool plan_and_refine_success =
-        planner_manager_->reboundReplan(start_pt_, start_vel_, start_acc_, local_target_pt_, local_target_vel_, (have_new_target_ || flag_use_poly_init), flag_randomPolyTraj);
+    const bool final_goal_target = (local_target_pt_ - end_pt_).norm() < 1e-3;
+    const bool fix_course_terminal_state =
+        final_goal_target && active_goal_generation_ > 0 && active_goal_id_ > 0;
+    const LocalTrajData previous_local_trajectory = planner_manager_->local_data_;
+    bool plan_and_refine_success = planner_manager_->reboundReplan(
+        start_pt_, start_vel_, start_acc_, local_target_pt_, local_target_vel_,
+        (have_new_target_ || flag_use_poly_init), flag_randomPolyTraj,
+        fix_course_terminal_state);
     have_new_target_ = false;
+
+    if (plan_and_refine_success && has_pass_through_constraint_)
+    {
+      UniformBspline &trajectory = planner_manager_->local_data_.position_traj_;
+      const Eigen::Vector3d trajectory_start =
+          trajectory.evaluateDeBoorT(0.0);
+      const Eigen::Vector3d trajectory_end =
+          trajectory.evaluateDeBoorT(trajectory.getTimeSum());
+      const double start_signed =
+          (trajectory_start - pass_through_center_).dot(
+              pass_through_direction_);
+      const double end_signed =
+          (trajectory_end - pass_through_center_).dot(
+              pass_through_direction_);
+      if (start_signed < 0.0 && end_signed >= 0.0)
+      {
+        const PassThroughCheck check = evaluatePassThroughConstraint(
+            trajectory, pass_through_center_, pass_through_direction_);
+        if (!check.crosses_plane ||
+            check.lateral_distance > pass_through_tolerance_)
+        {
+          ROS_ERROR("Rejecting pass-through B-spline: center-plane lateral error "
+                    "%.3fm exceeds %.3fm.",
+                    check.lateral_distance, pass_through_tolerance_);
+          planner_manager_->local_data_ = previous_local_trajectory;
+          plan_and_refine_success = false;
+        }
+      }
+    }
 
     cout << "refine_success=" << plan_and_refine_success << endl;
 
@@ -858,6 +1265,8 @@ namespace ego_planner
       bspline.order = 3;
       bspline.start_time = info->start_time_;
       bspline.traj_id = info->traj_id_;
+      bspline.use_fixed_yaw = hold_course_yaw_;
+      bspline.fixed_yaw = course_yaw_;
 
       Eigen::MatrixXd pos_pts = info->position_traj_.getControlPoint();
       bspline.pos_pts.reserve(pos_pts.cols());
@@ -880,6 +1289,7 @@ namespace ego_planner
 
       /* 1. publish traj to traj_server */
       bspline_pub_.publish(bspline);
+      publishGoalTrajectoryAck(info->traj_id_);
 
       /* 2. publish traj to the next drone of swarm */
 
@@ -899,6 +1309,8 @@ namespace ego_planner
     bspline.start_time = info->start_time_;
     bspline.drone_id = planner_manager_->pp_.drone_id;
     bspline.traj_id = info->traj_id_;
+    bspline.use_fixed_yaw = false;
+    bspline.fixed_yaw = 0.0;
 
     Eigen::MatrixXd pos_pts = info->position_traj_.getControlPoint();
     bspline.pos_pts.reserve(pos_pts.cols());
@@ -1024,9 +1436,11 @@ namespace ego_planner
       planner_manager_->global_data_.last_progress_time_ = planner_manager_->global_data_.global_duration_;
     }
 
-    if ((end_pt_ - local_target_pt_).norm() < (planner_manager_->pp_.max_vel_ * planner_manager_->pp_.max_vel_) / (2 * planner_manager_->pp_.max_acc_))
+    if ((end_pt_ - local_target_pt_).norm() <
+        (planner_manager_->pp_.max_vel_ * planner_manager_->pp_.max_vel_) /
+            (2 * planner_manager_->pp_.max_acc_))
     {
-      local_target_vel_ = Eigen::Vector3d::Zero();
+      local_target_vel_ = end_vel_;
     }
     else
     {

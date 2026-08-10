@@ -47,10 +47,34 @@ add_executable(ego_planner_node
 target_link_libraries(ego_planner_node 
   ${catkin_LIBRARIES}
   )
-#add_dependencies(ego_planner_node ${${PROJECT_NAME}_EXPORTED_TARGETS})
+add_dependencies(ego_planner_node ${catkin_EXPORTED_TARGETS})
 
 add_executable(traj_server src/traj_server.cpp)
 target_link_libraries(traj_server ${catkin_LIBRARIES})
 #add_dependencies(traj_server ${${PROJECT_NAME}_EXPORTED_TARGETS})
 
+if(CATKIN_ENABLE_TESTING)
+  catkin_add_gtest(test_feasibility_refinement
+    test/test_feasibility_refinement.cpp)
+  if(TARGET test_feasibility_refinement)
+    target_link_libraries(test_feasibility_refinement ${catkin_LIBRARIES})
+  endif()
 
+  catkin_add_gtest(test_terminal_state_control_points
+    test/test_terminal_state_control_points.cpp)
+  if(TARGET test_terminal_state_control_points)
+    target_link_libraries(test_terminal_state_control_points ${catkin_LIBRARIES})
+  endif()
+
+  catkin_add_gtest(test_trajectory_timing
+    test/test_trajectory_timing.cpp)
+  if(TARGET test_trajectory_timing)
+    target_link_libraries(test_trajectory_timing ${catkin_LIBRARIES})
+  endif()
+
+  catkin_add_gtest(test_pass_through_constraint
+    test/test_pass_through_constraint.cpp)
+  if(TARGET test_pass_through_constraint)
+    target_link_libraries(test_pass_through_constraint ${catkin_LIBRARIES})
+  endif()
+endif()

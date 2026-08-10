@@ -3,6 +3,9 @@
 
 #include <Eigen/Eigen>
 #include <Eigen/StdVector>
+#include <atomic>
+#include <cstdint>
+#include <cmath>
 #include <cv_bridge/cv_bridge.h>
 #include <geometry_msgs/PoseStamped.h>
 #include <iostream>
@@ -10,6 +13,7 @@
 #include <nav_msgs/Odometry.h>
 #include <queue>
 #include <ros/ros.h>
+#include <std_msgs/Float64MultiArray.h>
 #include <tuple>
 #include <visualization_msgs/Marker.h>
 
@@ -51,7 +55,7 @@ struct MappingParameters {
   Eigen::Vector3i map_voxel_num_;                        // map range in index
   Eigen::Vector3d local_update_range_;
   double resolution_, resolution_inv_;
-  double obstacles_inflation_;
+  double obstacles_inflation_, vertical_inflation_;
   double flight_z_min_, flight_z_max_;
   bool use_flight_z_limits_, use_cylindrical_inflation_;
   string frame_id_;
@@ -186,6 +190,9 @@ public:
   Eigen::Vector3d getOrigin();
   int getVoxelNum();
   bool getOdomDepthTimeout() { return md_.flag_depth_odom_timeout_; }
+  uint64_t getActiveFlightHeightCorridorGeneration() const {
+    return active_flight_height_corridor_generation_.load();
+  }
 
   typedef std::shared_ptr<GridMap> Ptr;
 
@@ -202,6 +209,7 @@ private:
   void depthOdomCallback(const sensor_msgs::ImageConstPtr& img, const nav_msgs::OdometryConstPtr& odom);
   void cloudCallback(const sensor_msgs::PointCloud2ConstPtr& img);
   void odomCallback(const nav_msgs::OdometryConstPtr& odom);
+  void flightHeightCorridorCallback(const std_msgs::Float64MultiArrayConstPtr& msg);
 
   // update occupancy by raycasting
   void updateOccupancyCallback(const ros::TimerEvent& /*event*/);
@@ -212,7 +220,8 @@ private:
   void raycastProcess();
   void clearAndInflateLocalMap();
 
-  inline void inflatePoint(const Eigen::Vector3i& pt, int step, vector<Eigen::Vector3i>& pts);
+  inline void inflatePoint(const Eigen::Vector3i& pt, int step_xy, int step_z,
+                           vector<Eigen::Vector3i>& pts);
   int setCacheOccupancy(Eigen::Vector3d pos, int occ);
   Eigen::Vector3d closetPointInMap(const Eigen::Vector3d& pt, const Eigen::Vector3d& camera_pt);
 
@@ -234,9 +243,11 @@ private:
   SynchronizerImagePose sync_image_pose_;
   SynchronizerImageOdom sync_image_odom_;
 
-  ros::Subscriber indep_cloud_sub_, indep_odom_sub_, extrinsic_sub_;
-  ros::Publisher map_pub_, map_inf_pub_;
+  ros::Subscriber indep_cloud_sub_, indep_odom_sub_, extrinsic_sub_, flight_height_corridor_sub_;
+  ros::Publisher map_pub_, map_inf_pub_, flight_height_corridor_ack_pub_;
   ros::Timer occ_timer_, vis_timer_;
+  std::atomic<double> active_flight_z_min_, active_flight_z_max_;
+  std::atomic<uint64_t> active_flight_height_corridor_generation_;
 
   //
   uniform_real_distribution<double> rand_noise_;
@@ -351,7 +362,8 @@ inline int GridMap::getOccupancy(Eigen::Vector3i id) {
 
 inline bool GridMap::isInFlightHeight(const Eigen::Vector3d& pos) {
   if (!mp_.use_flight_z_limits_) return true;
-  return pos(2) >= mp_.flight_z_min_ && pos(2) <= mp_.flight_z_max_;
+  return pos(2) >= active_flight_z_min_.load() &&
+         pos(2) <= active_flight_z_max_.load();
 }
 
 inline bool GridMap::isInMap(const Eigen::Vector3d& pos) {
@@ -386,18 +398,19 @@ inline void GridMap::indexToPos(const Eigen::Vector3i& id, Eigen::Vector3d& pos)
   for (int i = 0; i < 3; ++i) pos(i) = (id(i) + 0.5) * mp_.resolution_ + mp_.map_origin_(i);
 }
 
-inline void GridMap::inflatePoint(const Eigen::Vector3i& pt, int step, vector<Eigen::Vector3i>& pts) {
+inline void GridMap::inflatePoint(const Eigen::Vector3i& pt, int step_xy, int step_z,
+                                  vector<Eigen::Vector3i>& pts) {
   pts.clear();
-  pts.reserve(pow(2 * step + 1, 3));
+  pts.reserve((2 * step_xy + 1) * (2 * step_xy + 1) * (2 * step_z + 1));
   const double radius_voxels = mp_.obstacles_inflation_ * mp_.resolution_inv_;
   const double radius_sq = radius_voxels * radius_voxels;
 
-  for (int x = -step; x <= step; ++x)
-    for (int y = -step; y <= step; ++y)
+  for (int x = -step_xy; x <= step_xy; ++x)
+    for (int y = -step_xy; y <= step_xy; ++y)
     {
       if (mp_.use_cylindrical_inflation_ && x * x + y * y > radius_sq + 1e-9)
         continue;
-      for (int z = -step; z <= step; ++z) {
+      for (int z = -step_z; z <= step_z; ++z) {
         pts.emplace_back(pt(0) + x, pt(1) + y, pt(2) + z);
       }
     }

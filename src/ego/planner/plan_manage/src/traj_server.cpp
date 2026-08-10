@@ -23,12 +23,19 @@ int traj_id_;
 
 // yaw control
 double last_yaw_, last_yaw_dot_;
+bool use_fixed_yaw_ = false;
+double fixed_yaw_ = 0.0;
 double time_forward_;
 bool publish_terminal_hold_ = false;
 bool terminal_hold_logged_ = false;
 
 void bsplineCallback(traj_utils::BsplineConstPtr msg)
 {
+  if (msg->use_fixed_yaw && !std::isfinite(msg->fixed_yaw))
+  {
+    ROS_ERROR("[Traj server]: rejecting non-finite fixed yaw.");
+    return;
+  }
   if (stopped_)
   {
     ROS_WARN_THROTTLE(1.0, "[Traj server]: ignoring B-spline id=%ld after stop latch.",
@@ -67,6 +74,8 @@ void bsplineCallback(traj_utils::BsplineConstPtr msg)
 
   start_time_ = msg->start_time;
   traj_id_ = msg->traj_id;
+  use_fixed_yaw_ = msg->use_fixed_yaw;
+  fixed_yaw_ = msg->fixed_yaw;
 
   traj_.clear();
   traj_.push_back(pos_traj);
@@ -84,6 +93,8 @@ void stopCallback(const std_msgs::EmptyConstPtr &)
   stopped_ = true;
   receive_traj_ = false;
   traj_.clear();
+  use_fixed_yaw_ = false;
+  fixed_yaw_ = 0.0;
   terminal_hold_logged_ = false;
   ROS_WARN("[Traj server]: EGO stop latched; trajectory output remains stopped until node restart.");
 }
@@ -191,6 +202,7 @@ void cmdCallback(const ros::TimerEvent &e)
 
   Eigen::Vector3d pos(Eigen::Vector3d::Zero()), vel(Eigen::Vector3d::Zero()), acc(Eigen::Vector3d::Zero()), pos_f;
   std::pair<double, double> yaw_yawdot(0, 0);
+  bool terminal_hold = false;
 
   static ros::Time time_last = ros::Time::now();
   if (t_cur < traj_duration_ && t_cur >= 0.0)
@@ -200,7 +212,10 @@ void cmdCallback(const ros::TimerEvent &e)
     acc = traj_[2].evaluateDeBoorT(t_cur);
 
     /*** calculate yaw ***/
-    yaw_yawdot = calculate_yaw(t_cur, pos, time_now, time_last);
+    if (use_fixed_yaw_)
+      yaw_yawdot = std::make_pair(fixed_yaw_, 0.0);
+    else
+      yaw_yawdot = calculate_yaw(t_cur, pos, time_now, time_last);
     /*** calculate yaw ***/
 
     double tf = min(traj_duration_, t_cur + 2.0);
@@ -209,11 +224,12 @@ void cmdCallback(const ros::TimerEvent &e)
   else if (t_cur >= traj_duration_)
   {
     /* hover when finish traj_ */
+    terminal_hold = true;
     pos = traj_[0].evaluateDeBoorT(traj_duration_);
     vel.setZero();
     acc.setZero();
 
-    yaw_yawdot.first = last_yaw_;
+    yaw_yawdot.first = use_fixed_yaw_ ? fixed_yaw_ : last_yaw_;
     yaw_yawdot.second = 0;
 
     pos_f = pos;
@@ -233,7 +249,9 @@ void cmdCallback(const ros::TimerEvent &e)
 
   cmd.header.stamp = time_now;
   cmd.header.frame_id = "world";
-  cmd.trajectory_flag = quadrotor_msgs::PositionCommand::TRAJECTORY_STATUS_READY;
+  cmd.trajectory_flag = terminal_hold
+                            ? quadrotor_msgs::PositionCommand::TRAJECTORY_STATUS_COMPLETED
+                            : quadrotor_msgs::PositionCommand::TRAJECTORY_STATUS_READY;
   cmd.trajectory_id = traj_id_;
 
   cmd.position.x = pos(0);
@@ -282,6 +300,8 @@ int main(int argc, char **argv)
   nh.param("traj_server/publish_terminal_hold", publish_terminal_hold_, false);
   last_yaw_ = 0.0;
   last_yaw_dot_ = 0.0;
+  use_fixed_yaw_ = false;
+  fixed_yaw_ = 0.0;
 
   ros::Duration(1.0).sleep();
 

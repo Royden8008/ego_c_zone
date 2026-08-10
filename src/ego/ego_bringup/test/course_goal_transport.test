@@ -1,0 +1,7 @@
+<launch>
+  <!-- 使用真实 ROS publisher/subscriber 验证 generation 不受 Header.seq 序列化影响。 -->
+  <test test-name="course_goal_transport"
+        pkg="ego_bringup"
+        type="test_course_goal_transport.py"
+        time-limit="15"/>
+</launch>

@@ -1,0 +1,7 @@
+schema_version: 1
+map_id: 'hallway_v1'
+pcd_sha256: 3b5e15c225cdc5a324d25dc41ba4b38b496c0498610b3721c75ff719cba34a44
+frame_id: 'map'
+units: meter
+gravity_aligned: true
+origin_description: 'hallway_start_mark_forward_along_corridor'

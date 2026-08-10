@@ -1,0 +1,50 @@
+# 填写完成并检查无误后再改为 true。
+mission_enabled: true
+
+# 必须与本次加载的 PCD metadata 完全一致。
+map_id: "small_field_v1"
+pcd_sha256: "22e153714af8bbceb05da766cb1f43f268780b8518e99964e07bc20975915938"
+frame_id: map
+
+# 在这里按飞行顺序添加航点；最后一个航点必须设置 action: land。
+waypoints: 
+    - {name: EXIT , x: 3.192, y: -0.238, z: 1.350, yaw_deg: -51.14, behavior: stop}
+    - {name: VIEW_1 , x: 5.759, y: 0.846, z: 1.553, yaw_deg: -89.86, behavior: stop,align_yaw: true,tolerance_xy: 0.1,tolerance_z: 0.1,settle_time: 0.8,yaw_tolerance_deg: 4.0,yaw_settle_time: 0.8}
+    - {name: RING_CENTER , x: 5.752, y: -0.451, z: 1.542, yaw_deg:  -89.39, behavior: pass_through, hold_entry_yaw: true, switch_radius: 0.10}
+    - {name: RING_AFTER , x: 5.589, y: -2.009, z: 1.495, yaw_deg: -89.51, behavior: stop, action: land}
+#格式：
+# waypoints:
+#     - {name: A_START, x: 0.0, y: 0.0, z: 1.35, yaw_deg: 0.0,
+#        behavior: stop, tolerance_xy: 0.15, tolerance_z: 0.10, settle_time: 0.5}
+
+#     - {name: A_GAP_CENTER, x: 0.0, y: 0.0, z: 1.35, yaw_deg: 0.0,
+#        behavior: pass_through, switch_radius: 0.12}
+
+#LAND_TOP 必须是最后一个航点，并包含 action: land。
+# name: D_BEFORE
+#     x: 5.20
+#     y: 8.10
+#     z: 1.35
+#     yaw_deg: 90.0
+#     tolerance_xy: 0.08
+#     tolerance_z: 0.08
+#     settle_time: 1.0
+#     timeout: 30.0
+#   表示进入目标水平 8cm、高度 8cm 范围，并连续稳定 1秒，才进入下一个航点。普通航点不写这些参数，就自动使用默认值。
+# 默认值是
+#     tolerance_xy = 0.15m
+#     tolerance_z = 0.12m
+#     settle_time = 0.5s
+#     timeout = 45s
+#     action = none
+
+#常用属性：
+  # behavior: stop          # 到点停稳
+  # behavior: pass_through  # 靠近后直接切换下一点
+  # switch_radius: 0.10     # 穿越点切换半径
+  # tolerance_xy: 0.08      # 水平到达误差
+  # tolerance_z: 0.06       # 高度到达误差
+  # settle_time: 1.0        # 稳定持续时间
+  # align_yaw: true         # 到点后调整航向
+  # action: recognize       # 触发识别
+  # action: land            # 最后一个点降落

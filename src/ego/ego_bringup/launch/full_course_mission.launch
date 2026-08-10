@@ -1,0 +1,192 @@
+<launch>
+  <!-- 完整赛道：全局定位 + EGO + map航点队列；硬件链路需提前单独启动。 -->
+  <!-- ==================== 正式任务输入 ==================== -->
+  <arg name="map_path"/> <!-- 重要：本场地预建 PCD 地图的绝对路径。 -->
+  <arg name="map_metadata_path"/> <!-- 重要：地图元数据文件，包含 map_id 和 PCD SHA256。 -->
+  <arg name="expected_map_id"/> <!-- 重要：必须与 metadata、定位配置和航点文件中的地图 ID 一致。 -->
+  <arg name="global_localization_config"/> <!-- 重要：本场地全局定位 YAML，包含初始化搜索和质量门参数。 -->
+  <arg name="waypoints_file" default="$(find ego_bringup)/config/competition_waypoints.yaml"/> <!-- 重要：正式实飞应传入本场地专用航点文件。 -->
+  <arg name="control_approved" default="false"/> <!-- 重要：第二道控制许可；必须在命令行显式设为 true 才允许任务控制。 -->
+
+  <!-- ==================== 传感器和坐标输入 ==================== -->
+  <arg name="drone_id" default="0"/> <!-- 单机任务固定为 0，同时决定 EGO 话题命名空间。 -->
+  <arg name="odom_topic" default="/Odometry"/> <!-- FAST-LIO 连续局部里程计，供 EGO 和任务监控使用。 -->
+  <arg name="cloud_topic" default="/cloud_registered"/> <!-- FAST-LIO 世界系点云，供 EGO 构建实时障碍地图。 -->
+  <arg name="mavros_odom_topic" default="/mavros/local_position/odom"/> <!-- PX4 EKF 输出的实际执行状态。 -->
+
+  <!-- ==================== EGO 地图和飞行约束 ==================== -->
+  <arg name="map_size_x" default="36"/> <!-- 重要：EGO 地图 X 尺寸，须覆盖全部航点并留出边界余量，单位 m。 -->
+  <arg name="map_size_y" default="36"/> <!-- 重要：EGO 地图 Y 尺寸；当前值用于约 14m x 15m 全赛道，单位 m。 -->
+  <arg name="planning_boundary_margin" default="2.0"/> <!-- 航点距 EGO 地图边界的最小检查余量，单位 m。 -->
+  <arg name="map_size_z" default="2.1"/> <!-- EGO 体素地图的总高度范围，单位 m。 -->
+  <arg name="local_update_range_z" default="2.2"/> <!-- 每次点云更新覆盖的垂直范围，单位 m。 -->
+  <arg name="takeoff_z" default="1.35"/> <!-- 重要：绝对起飞悬停高度；要求起飞地面附近 FAST-LIO z 约为 0。 -->
+  <arg name="flight_z_min" default="0.40"/> <!-- 重要：全任务允许的绝对最低规划和执行高度，单位 m。 -->
+  <arg name="flight_z_max" default="1.75"/> <!-- 重要：全任务允许的绝对最高规划和执行高度，单位 m。 -->
+  <arg name="max_vel" default="0.30"/> <!-- 重要：EGO 三维合速度硬上限，单位 m/s。 -->
+  <arg name="max_acc" default="0.20"/> <!-- 重要：EGO 三维合加速度硬上限，单位 m/s^2。 -->
+  <arg name="planning_horizon" default="5.0"/> <!-- EGO 局部规划向前看的距离，单位 m。 -->
+  <arg name="obstacles_inflation" default="0.32"/> <!-- 重要：XY 圆形硬膨胀半径，应覆盖机体半径和误差余量，单位 m。 -->
+  <arg name="vertical_inflation" default="0.10"/> <!-- 障碍物在 Z 方向上下各膨胀的距离，单位 m。 -->
+  <arg name="use_cylindrical_inflation" default="true"/> <!-- true：使用 XY 圆形、Z 向柱状膨胀。 -->
+
+  <!-- ==================== 航段高度和轨迹交接 ==================== -->
+  <arg name="height_corridor_topic" default="/course_mission/flight_height_corridor"/> <!-- Mission 发布航段 generation 及高度上下界。 -->
+  <arg name="height_corridor_ack_topic" default="/course_mission/flight_height_corridor_applied"/> <!-- EGO 确认已应用对应高度走廊。 -->
+  <arg name="course_goal_topic" default="/course_mission/goal"/> <!-- 完整赛道专用目标，generation 为独立字段。 -->
+  <arg name="goal_trajectory_ack_topic" default="/course_mission/goal_trajectory_ack"/> <!-- EGO 回报 generation 与实际 B 样条 trajectory_id。 -->
+  <arg name="course_planning_failure_retry_interval" default="0.20"/> <!-- 重要：规划失败后最多5Hz重试，避免100Hz忙循环。 -->
+  <arg name="adapter_executing_goal_topic" default="/position_cmd_adapter/executing_goal"/> <!-- Adapter 回报当前真正执行的目标。 -->
+  <arg name="height_corridor_ack_timeout" default="1.0"/> <!-- 走廊应用回执超时，超时后任务进入保护悬停，单位 s。 -->
+  <arg name="height_corridor_margin" default="0.12"/> <!-- 航段走廊在起终点高度外增加的默认余量，单位 m。 -->
+  <arg name="stop_horizontal_speed_max" default="0.10"/> <!-- stop 航点判定停稳时的最大水平速度，单位 m/s。 -->
+  <arg name="stop_vertical_speed_max" default="0.05"/> <!-- stop 航点判定停稳时的最大垂直速度绝对值，单位 m/s。 -->
+  <arg name="pass_through_speed" default="0.12"/> <!-- pass_through 航点穿过中心时保留的默认速度，单位 m/s。 -->
+  <arg name="pass_through_lateral_tolerance" default="0.08"/> <!-- 实际越过中心平面时允许的最大径向误差，单位 m。 -->
+
+  <!-- ==================== 实际轨迹偏差修正 ==================== -->
+  <arg name="enable_tracking_error_replan" default="true"/> <!-- 完整赛道启用实际状态偏离规划轨迹后的纠偏重规划。 -->
+  <arg name="tracking_error_replan_distance" default="0.15"/> <!-- 三维总误差触发阈值，单位 m。 -->
+  <arg name="tracking_lateral_error_replan_distance" default="0.12"/> <!-- 相对轨迹切线的横向误差触发阈值，单位 m。 -->
+  <arg name="tracking_error_replan_settle_time" default="0.4"/> <!-- 误差需持续超限的时间，避免单帧噪声触发，单位 s。 -->
+  <arg name="tracking_error_replan_cooldown" default="1.0"/> <!-- 两次纠偏重规划之间的最短间隔，单位 s。 -->
+  <arg name="start_tracking_monitor" default="true"/> <!-- 启动只读跟踪诊断节点，不直接改变控制权。 -->
+
+  <!-- 启动正式全局定位。底层 launch 名称沿用 shadow_localization，但这里明确关闭影子模式。 -->
+  <include file="$(find fast_lio_global_localization)/launch/shadow_localization.launch">
+    <arg name="map_path" value="$(arg map_path)"/> <!-- 加载本次场地 PCD。 -->
+    <arg name="map_metadata_path" value="$(arg map_metadata_path)"/> <!-- 校验地图 ID 与 PCD 哈希。 -->
+    <arg name="expected_map_id" value="$(arg expected_map_id)"/> <!-- 防止误用其他场地地图。 -->
+    <arg name="config" value="$(arg global_localization_config)"/> <!-- 地图匹配、初始化搜索和质量门配置。 -->
+    <arg name="enforce_input_age" value="true"/> <!-- 正式任务拒绝处理过期点云或里程计。 -->
+    <arg name="cloud_topic" value="/cloud_registered_body"/> <!-- 使用去畸变后的机体系当前帧点云做地图匹配。 -->
+    <arg name="cloud_frame" value="body"/> <!-- 声明输入点云坐标系。 -->
+    <arg name="shadow_mode" value="false"/> <!-- 重要：正式模式会输出任务使用的 accepted_transform。 -->
+    <arg name="control_approved" value="$(arg control_approved)"/> <!-- 将人工控制许可同步传给全局定位节点。 -->
+  </include>
+
+  <!-- 启动 EGO、traj_server、MAVROS setpoint adapter 和只读跟踪诊断。 -->
+  <include file="$(find ego_bringup)/launch/c_zone_forest_planner.launch">
+    <arg name="drone_id" value="$(arg drone_id)"/> <!-- 单机编号和规划话题前缀。 -->
+    <arg name="obj_num" value="0"/> <!-- 不启用多机动态目标预测。 -->
+    <arg name="odom_topic" value="$(arg odom_topic)"/> <!-- EGO 使用 FAST-LIO 位姿和世界速度。 -->
+    <arg name="cloud_topic" value="$(arg cloud_topic)"/> <!-- EGO 使用实时世界系点云避障。 -->
+    <arg name="mavros_odom_topic" value="$(arg mavros_odom_topic)"/> <!-- Adapter 使用 PX4 实际位置捕获悬停点。 -->
+    <arg name="map_size_x" value="$(arg map_size_x)"/> <!-- 传入 EGO 地图 X 尺寸。 -->
+    <arg name="map_size_y" value="$(arg map_size_y)"/> <!-- 传入 EGO 地图 Y 尺寸。 -->
+    <arg name="map_size_z" value="$(arg map_size_z)"/> <!-- 传入 EGO 地图 Z 尺寸。 -->
+    <arg name="local_update_range_z" value="$(arg local_update_range_z)"/> <!-- 传入局部点云垂直更新范围。 -->
+    <arg name="cruise_z" value="$(arg takeoff_z)"/> <!-- 作为起飞和默认目标高度。 -->
+    <arg name="use_goal_z" value="true"/> <!-- 重要：完整赛道采用航点消息中的逐点高度。 -->
+    <arg name="flight_z_min" value="$(arg flight_z_min)"/> <!-- EGO 和 Adapter 共用最低高度。 -->
+    <arg name="max_z" value="$(arg flight_z_max)"/> <!-- EGO 和 Adapter 共用最高高度。 -->
+    <arg name="max_vel" value="$(arg max_vel)"/> <!-- 传入规划和执行速度上限。 -->
+    <arg name="max_acc" value="$(arg max_acc)"/> <!-- 传入规划和执行加速度上限。 -->
+    <arg name="planning_horizon" value="$(arg planning_horizon)"/> <!-- 传入局部规划视距。 -->
+    <arg name="obstacles_inflation" value="$(arg obstacles_inflation)"/> <!-- 传入 XY 硬膨胀半径。 -->
+    <arg name="vertical_inflation" value="$(arg vertical_inflation)"/> <!-- 传入 Z 向膨胀距离。 -->
+    <arg name="use_cylindrical_inflation" value="$(arg use_cylindrical_inflation)"/> <!-- 启用圆柱形障碍膨胀。 -->
+    <arg name="flight_height_corridor_topic" value="$(arg height_corridor_topic)"/> <!-- 接收逐航段高度范围。 -->
+    <arg name="flight_height_corridor_ack_topic" value="$(arg height_corridor_ack_topic)"/> <!-- 回报已应用的走廊编号和边界。 -->
+    <arg name="course_goal_topic" value="$(arg course_goal_topic)"/> <!-- 不使用会被 ROS 覆盖的 Header.seq。 -->
+    <arg name="goal_trajectory_ack_topic" value="$(arg goal_trajectory_ack_topic)"/> <!-- 回报新航段实际生成的轨迹 ID。 -->
+    <arg name="course_planning_failure_retry_interval" value="$(arg course_planning_failure_retry_interval)"/> <!-- 完整赛道失败重试限频。 -->
+    <arg name="adapter_executing_goal_topic" value="$(arg adapter_executing_goal_topic)"/> <!-- 回报实际接管的目标和轨迹。 -->
+    <arg name="enable_tracking_error_replan" value="$(arg enable_tracking_error_replan)"/> <!-- 启用从实际 odom 状态纠偏重规划。 -->
+    <arg name="feasibility_tolerance" value="0.0"/> <!-- 重要：不允许超过速度和加速度硬上限的比例余量。 -->
+    <arg name="tracking_error_replan_distance" value="$(arg tracking_error_replan_distance)"/> <!-- 三维总偏差阈值。 -->
+    <arg name="tracking_lateral_error_replan_distance" value="$(arg tracking_lateral_error_replan_distance)"/> <!-- 横向偏差阈值。 -->
+    <arg name="tracking_error_replan_settle_time" value="$(arg tracking_error_replan_settle_time)"/> <!-- 超限持续时间。 -->
+    <arg name="tracking_error_replan_cooldown" value="$(arg tracking_error_replan_cooldown)"/> <!-- 纠偏冷却时间。 -->
+    <arg name="adapter_enabled" value="false"/> <!-- 启动时关闭 Adapter，由任务管理器完成起飞后再接管。 -->
+    <arg name="publish_terminal_hold" value="true"/> <!-- B 样条结束后 traj_server 持续发布精确终点。 -->
+    <arg name="start_tracking_monitor" value="$(arg start_tracking_monitor)"/> <!-- 启动只读跟踪偏差监测。 -->
+    <arg name="auto_send_goal" value="false"/> <!-- 禁止 planner launch 自动发送固定目标。 -->
+    <arg name="start_goal_publisher" value="false"/> <!-- 禁止旧 C 区发布器与任务管理器争用目标话题。 -->
+    <arg name="flight_type" value="1"/> <!-- 手动目标模式，但完整赛道改由专用 CourseGoal 话题输入。 -->
+  </include>
+
+  <!-- 通用航点队列执行器：负责起飞、map 航点转换、逐点发送、故障悬停和最终降落。 -->
+  <!-- required=true：任务管理器异常退出时 roslaunch 会关闭整组任务节点。 -->
+  <node pkg="ego_bringup" name="course_mission_manager"
+        type="course_mission_manager.py" output="screen" required="true">
+    <!-- 航点文件同时提供 mission_enabled、地图身份和完整航点列表。 -->
+    <rosparam command="load" file="$(arg waypoints_file)"/>
+    <param name="control_approved" value="$(arg control_approved)" type="bool"/> <!-- 与航点文件 mission_enabled 组成双重起飞许可。 -->
+
+    <!-- 状态、目标和控制权话题。 -->
+    <param name="mavros_odom_topic" value="$(arg mavros_odom_topic)"/> <!-- PX4 实际位置、姿态和速度。 -->
+    <param name="ego_odom_topic" value="$(arg odom_topic)"/> <!-- FAST-LIO 局部里程计和有效速度。 -->
+    <param name="cloud_topic" value="$(arg cloud_topic)"/> <!-- 实时障碍点云，也用于输入新鲜度保护。 -->
+    <param name="goal_topic" value="$(arg course_goal_topic)"/> <!-- 发送带独立 generation 的局部目标。 -->
+    <param name="setpoint_topic" value="/mavros/setpoint_raw/local"/> <!-- 监控 Adapter 到 PX4 的最终 setpoint 是否持续。 -->
+    <param name="accepted_transform_topic" value="/global_localization/accepted_transform"/> <!-- 质量门通过的 map 到 camera_init 变换。 -->
+    <param name="global_pose_topic" value="/global_localization/global_pose"/> <!-- 无人机在 PCD map 坐标中的当前位姿。 -->
+    <param name="global_status_topic" value="/global_localization/status"/> <!-- 全局定位状态、epoch、新鲜度和质量信息。 -->
+    <param name="adapter_enabled_param" value="/position_cmd_adapter/enabled"/> <!-- 任务管理器通过该参数切换 Adapter 是否执行 EGO。 -->
+    <param name="force_hold_topic" value="/position_cmd_adapter/force_hold"/> <!-- 强制 Adapter 忽略轨迹并锁定实际位置。 -->
+    <param name="ego_stop_topic" value="/drone_$(arg drone_id)_planning/stop"/> <!-- LAND/DONE/退出 OFFBOARD 时永久取消当前 EGO 目标。 -->
+
+    <!-- 高度走廊必须先由 EGO 确认，随后目标轨迹还需由 Adapter 按 generation 和 trajectory_id 验证。 -->
+    <param name="height_corridor_topic" value="$(arg height_corridor_topic)"/>
+    <param name="height_corridor_ack_topic" value="$(arg height_corridor_ack_topic)"/>
+    <param name="goal_trajectory_ack_topic" value="$(arg goal_trajectory_ack_topic)"/> <!-- 确认新目标真正生成了新轨迹。 -->
+    <param name="adapter_executing_goal_topic" value="$(arg adapter_executing_goal_topic)"/> <!-- 确认 Adapter 已真正切到当前目标。 -->
+    <param name="height_corridor_ack_timeout" value="$(arg height_corridor_ack_timeout)" type="double"/> <!-- 等待 EGO 走廊回执的最长时间。 -->
+    <param name="takeoff_z" value="$(arg takeoff_z)" type="double"/> <!-- 任务管理器直接控制的起飞目标高度。 -->
+    <param name="flight_z_min" value="$(arg flight_z_min)" type="double"/> <!-- 校验航点和动态走廊最低边界。 -->
+    <param name="flight_z_max" value="$(arg flight_z_max)" type="double"/> <!-- 校验航点和动态走廊最高边界。 -->
+    <param name="height_corridor_margin" value="$(arg height_corridor_margin)" type="double"/> <!-- 默认走廊上下余量。 -->
+    <param name="stop_horizontal_speed_max" value="$(arg stop_horizontal_speed_max)" type="double"/> <!-- stop 航点水平停稳阈值。 -->
+    <param name="stop_vertical_speed_max" value="$(arg stop_vertical_speed_max)" type="double"/> <!-- stop 航点垂直停稳阈值。 -->
+    <param name="pass_through_speed" value="$(arg pass_through_speed)" type="double"/> <!-- 穿越点默认通过速度。 -->
+    <param name="pass_through_lateral_tolerance" value="$(arg pass_through_lateral_tolerance)" type="double"/> <!-- 只有实际穿过中心且径向偏差合格才切换下一点。 -->
+    <param name="planning_max_vel" value="$(arg max_vel)" type="double"/> <!-- 校验穿越速度不能超过 EGO 上限。 -->
+
+    <!-- 起飞和 Adapter 接管条件。 -->
+    <param name="takeoff_delay" value="5.0" type="double"/> <!-- 启动后预发送悬停 setpoint，再请求 OFFBOARD 和解锁，单位 s。 -->
+    <param name="takeoff_timeout" value="20.0" type="double"/> <!-- 请求起飞后到达目标高度的最长时间，单位 s。 -->
+    <param name="altitude_tol" value="0.05" type="double"/> <!-- MAVROS 与 EGO 高度到位容差，单位 m。 -->
+    <param name="handover_z_margin" value="0.10" type="double"/> <!-- 接管高度必须同时远离全局上下边界的余量，单位 m。 -->
+    <param name="takeoff_settle_time" value="0.5" type="double"/> <!-- 起飞条件连续满足后才接管的稳定时间，单位 s。 -->
+    <param name="takeoff_vertical_speed_max" value="0.15" type="double"/> <!-- 起飞接管允许的最大垂直速度，单位 m/s。 -->
+    <param name="initial_z_abs_limit" value="0.15" type="double"/> <!-- 启动时 FAST-LIO/MAVROS 绝对 z 偏离地面零点的最大值，单位 m。 -->
+    <param name="adapter_handover_time" value="0.5" type="double"/> <!-- Adapter 连续处于有效悬停状态后才加载首个航点，单位 s。 -->
+    <param name="adapter_handover_timeout" value="2.0" type="double"/> <!-- Adapter 接管失败超时，单位 s。 -->
+
+    <!-- 新航点激活和命令新鲜度。 -->
+    <param name="goal_prestream_time" value="0.8" type="double"/> <!-- 新目标发布并稳定预流后才允许进入 FLYING，单位 s。 -->
+    <param name="goal_activation_timeout" value="5.0" type="double"/> <!-- 等不到新 generation 对应轨迹执行时进入保护悬停，单位 s。 -->
+    <param name="goal_publish_rate" value="5.0" type="double"/> <!-- SEND_GOAL 阶段重复发布目标的频率，单位 Hz。 -->
+    <param name="setpoint_timeout" value="0.5" type="double"/> <!-- PX4 setpoint 断流判定时间，单位 s。 -->
+    <param name="velocity_timeout" value="0.3" type="double"/> <!-- FAST-LIO 有效速度的最大允许年龄，单位 s。 -->
+    <param name="velocity_fault_hold_delay" value="0.5" type="double"/> <!-- 速度持续无效达到该时间后进入不可恢复悬停，单位 s。 -->
+    <param name="navigation_sensor_fault_hold_delay" value="0.3" type="double"/> <!-- odom 或点云持续异常后的保护延时，单位 s。 -->
+
+    <!-- 全局定位新鲜度、暂停和恢复策略。 -->
+    <param name="global_status_timeout" value="1.5" type="double"/> <!-- 全局定位状态消息最大年龄，单位 s。 -->
+    <param name="global_pose_timeout" value="0.5" type="double"/> <!-- global_pose 最大年龄，单位 s。 -->
+    <param name="global_transform_timeout" value="5.0" type="double"/> <!-- accepted_transform 最大年龄，单位 s。 -->
+    <param name="local_only_transform_max_age" value="30.0" type="double"/> <!-- allow_local_odom_only 航段可沿用全局变换的最长时间，单位 s。 -->
+    <param name="global_fault_hold_delay" value="1.0" type="double"/> <!-- 全局定位持续失效后进入暂停悬停的延时，单位 s。 -->
+    <param name="global_recovery_settle" value="1.0" type="double"/> <!-- 全局定位恢复后连续稳定多久才继续任务，单位 s。 -->
+    <param name="pause_timeout" value="30.0" type="double"/> <!-- 可恢复暂停的最长等待时间，单位 s。 -->
+
+    <!-- 全局修正变化后刷新当前 EGO 局部目标的门限。 -->
+    <param name="goal_refresh_distance" value="0.05" type="double"/> <!-- 局部目标平移超过该值才刷新，单位 m。 -->
+    <param name="goal_refresh_yaw_deg" value="2.0" type="double"/> <!-- 局部目标航向变化超过该值才刷新，单位 deg。 -->
+    <param name="goal_refresh_min_interval" value="1.0" type="double"/> <!-- 两次目标刷新之间的最短间隔，单位 s。 -->
+    <param name="goal_refresh_jump_limit" value="0.20" type="double"/> <!-- 单次局部目标跳变超过该值则进入保护，单位 m。 -->
+
+    <!-- 起飞前检查全部 map 航点转换后是否仍位于 EGO 地图可规划范围内。 -->
+    <param name="planning_map_size_x" value="$(arg map_size_x)" type="double"/>
+    <param name="planning_map_size_y" value="$(arg map_size_y)" type="double"/>
+    <param name="planning_boundary_margin" value="$(arg planning_boundary_margin)" type="double"/>
+
+    <!-- 初始数据、坐标一致性和降落保护。 -->
+    <param name="require_cloud" value="true" type="bool"/> <!-- 没有新鲜实时点云时禁止进入任务飞行。 -->
+    <param name="frame_error_limit" value="1.0" type="double"/> <!-- FAST-LIO 与 MAVROS 初始位置最大差值，单位 m。 -->
+    <param name="frame_yaw_error_limit_deg" value="8.0" type="double"/> <!-- FAST-LIO 与 MAVROS 初始航向最大差值，单位 deg。 -->
+    <param name="land_timeout" value="60.0" type="double"/> <!-- AUTO.LAND 后等待飞控解除武装的最长时间，单位 s。 -->
+  </node>
+</launch>

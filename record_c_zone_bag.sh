@@ -78,6 +78,7 @@ required_topics=(
   /Odometry
   /Odometry_velocity_valid
   /cloud_registered
+  /cloud_registered_body
   /mavros/local_position/odom
 )
 
@@ -96,6 +97,7 @@ topics=(
   /Odometry
   /Odometry_velocity_valid
   /cloud_registered
+  /cloud_registered_body
   /mavros/local_position/odom
   /mavros/local_position/pose
   /mavros/local_position/velocity_local
@@ -107,6 +109,7 @@ topics=(
   /mavros/state
   /mavros/setpoint_raw/local
   /move_base_simple/goal
+  /course_mission/goal
   /position_cmd
   /drone_0_planning/bspline
   /drone_0_planning/stop
@@ -128,6 +131,23 @@ topics=(
   /fast_lio_mavros_bridge/vision_pose_candidate
   /fast_lio_mavros_bridge/odometry_candidate
   /c_zone_tracking_monitor/diagnostics
+  /global_localization/status
+  /global_localization/raw_pose
+  /global_localization/accepted_pose
+  /global_localization/accepted_transform
+  /global_localization/global_pose
+  /global_localization/map_to_camera_init_candidate
+  /global_localization/ground_truth_marker
+  /course_mission_manager/state
+  /course_mission_manager/current_waypoint
+  /course_mission_manager/done
+  /course_mission_manager/failed
+  /course_mission/flight_height_corridor
+  /course_mission/flight_height_corridor_applied
+  /course_mission/goal_trajectory_ack
+  /position_cmd_adapter/executing_goal
+  /course_mission/recognition_trigger
+  /course_mission/recognition_result
   /body_frame/path
   /path
   /diagnostics
@@ -147,7 +167,7 @@ bag_path="${output_dir}/c_zone_${timestamp}.bag"
 echo "C 区录包即将开始"
 echo "保存位置: ${bag_path}"
 echo "原始 Mid360 数据: ${include_raw}"
-echo "请在另一个终端启动 c_zone_forest_mission.launch。"
+echo "请在另一个终端启动 C 区任务或完整赛道任务。"
 echo "飞行结束后按 Ctrl+C 停止并写完 bag 索引。"
 
 exec rosbag record \

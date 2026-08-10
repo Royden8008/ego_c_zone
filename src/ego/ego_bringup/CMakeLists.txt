@@ -170,7 +170,9 @@ catkin_install_python(PROGRAMS
   scripts/c_zone_goal_publisher.py
   scripts/c_zone_mission_manager.py
   scripts/c_zone_tracking_monitor.py
+  scripts/course_mission_manager.py
   scripts/position_cmd_to_mavros_local.py
+  scripts/record_map_waypoint.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 
@@ -213,4 +215,10 @@ catkin_install_python(PROGRAMS
 # endif()
 
 ## Add folders to be run by python nosetests
-# catkin_add_nosetests(test)
+if(CATKIN_ENABLE_TESTING)
+  find_package(rostest REQUIRED)
+  catkin_add_nosetests(test/test_course_mission_manager.py)
+  catkin_add_nosetests(test/test_record_map_waypoint.py)
+  catkin_add_nosetests(test/test_position_cmd_adapter.py)
+  add_rostest(test/course_goal_transport.test)
+endif()

@@ -43,3 +43,12 @@ add_library( bspline_opt
 target_link_libraries( bspline_opt
     ${catkin_LIBRARIES} 
     )  
+
+if(CATKIN_ENABLE_TESTING)
+  catkin_add_gtest(test_uniform_bspline_feasibility
+    test/test_uniform_bspline_feasibility.cpp)
+  if(TARGET test_uniform_bspline_feasibility)
+    target_link_libraries(test_uniform_bspline_feasibility
+      bspline_opt ${catkin_LIBRARIES})
+  endif()
+endif()

@@ -22,6 +22,7 @@ find_package(PCL 1.7 REQUIRED)
 add_message_files(
   FILES
   Bspline.msg
+  CourseGoal.msg
   DataDisp.msg
   MultiBsplines.msg
   )
@@ -36,7 +37,7 @@ generate_messages(
 catkin_package(
  INCLUDE_DIRS include
  LIBRARIES traj_utils 
- CATKIN_DEPENDS message_runtime
+ CATKIN_DEPENDS geometry_msgs message_runtime std_msgs
 #  DEPENDS system_lib
 )
 

@@ -1,0 +1,7 @@
+schema_version: 1
+map_id: competition_2026_v1
+pcd_sha256: REPLACE_WITH_SHA256_OF_THE_EXACT_PCD_FILE
+frame_id: map
+units: meter
+gravity_aligned: true
+origin_description: field_southwest_floor
