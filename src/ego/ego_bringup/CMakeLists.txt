@@ -167,13 +167,19 @@ include_directories(
 ## Mark executable scripts (Python etc.) for installation
 ## in contrast to setup.py, you can choose the destination
 catkin_install_python(PROGRAMS
+  scripts/b_zone_image_recognizer.py
   scripts/c_zone_goal_publisher.py
   scripts/c_zone_mission_manager.py
   scripts/c_zone_tracking_monitor.py
   scripts/course_mission_manager.py
+  scripts/d435i_image_detector.py
   scripts/position_cmd_to_mavros_local.py
   scripts/record_map_waypoint.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
+)
+
+install(DIRECTORY config/b_zone_references/
+  DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/config/b_zone_references
 )
 
 ## Mark executables for installation
@@ -217,6 +223,11 @@ catkin_install_python(PROGRAMS
 ## Add folders to be run by python nosetests
 if(CATKIN_ENABLE_TESTING)
   find_package(rostest REQUIRED)
+  catkin_install_python(PROGRAMS
+    test/test_course_goal_transport.py
+    DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
+  )
+  catkin_add_nosetests(test/test_b_zone_image_recognizer.py)
   catkin_add_nosetests(test/test_course_mission_manager.py)
   catkin_add_nosetests(test/test_record_map_waypoint.py)
   catkin_add_nosetests(test/test_position_cmd_adapter.py)

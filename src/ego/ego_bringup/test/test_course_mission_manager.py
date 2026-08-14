@@ -3,6 +3,7 @@
 import importlib.util
 import math
 import os
+import tempfile
 import threading
 import unittest
 from unittest import mock
@@ -112,7 +113,40 @@ class CourseMissionManagerTest(unittest.TestCase):
         manager.pass_through_approach_seen = False
         manager.hot_switch_pending = False
         manager.goal_prestream_start_time = rospy.Time(0)
+        manager.recognition_results = []
+        manager.recognition_actions_started = 0
+        manager.recognition_summary_printed = False
         return manager
+
+    def test_recognition_summary_accepts_one_or_multiple_results(self):
+        manager = self.bare_manager()
+        with tempfile.TemporaryDirectory() as directory:
+            manager.recognition_summary_dir = directory
+            manager.recognition_summary_path = os.path.join(
+                directory, "recognition.txt")
+            manager.recognition_actions_started = 1
+            manager.record_recognition_result(
+                "B_VIEW_1", "汽车", "2026-08-12 10:00:01")
+
+            with open(manager.recognition_summary_path, encoding="utf-8") as stream:
+                one_result_summary = stream.read()
+
+            self.assertIn(
+                "1. B_VIEW_1 | 2026-08-12 10:00:01 | 汽车",
+                one_result_summary,
+            )
+            self.assertIn("识别成功：1 个", one_result_summary)
+
+            manager.recognition_actions_started = 2
+            manager.record_recognition_result(
+                "B_VIEW_2", "飞机", "2026-08-12 10:00:02")
+
+            with open(manager.recognition_summary_path, encoding="utf-8") as stream:
+                summary = stream.read()
+
+        self.assertIn("1. B_VIEW_1 | 2026-08-12 10:00:01 | 汽车", summary)
+        self.assertIn("2. B_VIEW_2 | 2026-08-12 10:00:02 | 飞机", summary)
+        self.assertIn("识别成功：2 个", summary)
 
     def test_transform_and_status_must_share_stamp_and_epoch(self):
         manager = self.bare_manager()

@@ -148,6 +148,8 @@ topics=(
   /position_cmd_adapter/executing_goal
   /course_mission/recognition_trigger
   /course_mission/recognition_result
+  /course_mission/recognition_ready
+  /course_mission/recognition_status
   /body_frame/path
   /path
   /diagnostics

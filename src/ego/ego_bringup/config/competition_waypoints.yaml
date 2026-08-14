@@ -52,5 +52,7 @@ waypoints:
   # stop_vertical_speed_max: 0.05    # stop点允许的最大垂直速度绝对值
   # height_corridor_margin: 0.15     # 本段相邻航点高度范围外的上下余量
   # align_yaw: true         # 到点后调整航向
-  # action: recognize       # 触发识别
+  # action: recognize       # 到点停稳并对准后触发一次 D435i 识别；数量不限
+  # action_timeout: 8.0     # 等待本次识别结果的最长时间，单位 s
   # action: land            # 最后一个点降落
+  # hold_entry_yaw: true    #只能用于behavior为pass_through的航点，表示在进入该航点时锁定当前实际航向，后续航点的yaw_deg将被忽略。

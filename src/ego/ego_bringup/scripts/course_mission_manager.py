@@ -2,8 +2,10 @@
 # -*- coding: utf-8 -*-
 
 import math
+import os
 import re
 import threading
+from datetime import datetime
 
 import rospy
 from diagnostic_msgs.msg import DiagnosticArray
@@ -95,6 +97,8 @@ class CourseMissionManager:
             "~recognition_trigger_topic", "/course_mission/recognition_trigger")
         self.recognition_result_topic = rospy.get_param(
             "~recognition_result_topic", "/course_mission/recognition_result")
+        self.recognition_summary_dir = os.path.expanduser(str(rospy.get_param(
+            "~recognition_summary_dir", "~/ego_ws_liuxin/flight_logs")))
 
         self.takeoff_delay = float(rospy.get_param("~takeoff_delay", 5.0))
         self.takeoff_timeout = float(rospy.get_param("~takeoff_timeout", 20.0))
@@ -276,6 +280,15 @@ class CourseMissionManager:
         self.recognition_trigger_time = rospy.Time(0)
         self.last_recognition_time = rospy.Time(0)
         self.last_recognition_result = ""
+        self.last_recognition_wall_time = ""
+        self.recognition_results = []
+        self.recognition_actions_started = 0
+        self.recognition_summary_printed = False
+        session_stamp = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
+        self.recognition_summary_path = os.path.join(
+            self.recognition_summary_dir,
+            "b_zone_recognition_%s.txt" % session_stamp,
+        )
 
         self.setpoint_pub = rospy.Publisher(
             self.setpoint_topic, PositionTarget, queue_size=20)
@@ -328,6 +341,7 @@ class CourseMissionManager:
 
         rospy.set_param(self.adapter_enabled_param, False)
         self.force_hold_pub.publish(Bool(data=False))
+        rospy.on_shutdown(self.on_shutdown)
         self.publish_status(done=False, failed=False)
 
         rospy.logwarn("course_mission_manager waiting for MAVROS services")
@@ -777,6 +791,70 @@ class CourseMissionManager:
     def recognition_result_cb(self, msg):
         self.last_recognition_result = msg.data.strip()
         self.last_recognition_time = rospy.Time.now()
+        self.last_recognition_wall_time = (
+            datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        )
+
+    def recognition_summary_text(self, mission_state):
+        lines = [
+            "================ B区识别结果 ================",
+        ]
+        if self.recognition_results:
+            for index, result in enumerate(self.recognition_results, 1):
+                lines.append(
+                    "%d. %s | %s | %s"
+                    % (
+                        index,
+                        result["waypoint"],
+                        result["time"],
+                        result["label"],
+                    )
+                )
+            lines.append("识别成功：%d 个" % len(self.recognition_results))
+        else:
+            lines.append("没有获得有效识别结果")
+        lines.append("任务状态：%s" % mission_state)
+        lines.append("==============================================")
+        return "\n".join(lines)
+
+    def write_recognition_summary(self, mission_state):
+        if self.recognition_actions_started <= 0 and not self.recognition_results:
+            return
+        try:
+            os.makedirs(self.recognition_summary_dir, exist_ok=True)
+            temporary_path = self.recognition_summary_path + ".tmp"
+            with open(temporary_path, "w", encoding="utf-8") as stream:
+                stream.write(self.recognition_summary_text(mission_state))
+                stream.write("\n")
+            os.replace(temporary_path, self.recognition_summary_path)
+        except OSError as exc:
+            rospy.logerr_throttle(
+                5.0, "cannot save B-zone recognition summary: %s", exc)
+
+    def record_recognition_result(self, waypoint, label, detected_at):
+        result = {
+            "waypoint": waypoint,
+            "label": label,
+            "time": detected_at or datetime.now().astimezone().strftime(
+                "%Y-%m-%d %H:%M:%S"),
+        }
+        self.recognition_results.append(result)
+        self.write_recognition_summary("IN_PROGRESS")
+
+    def print_recognition_summary(self, mission_state):
+        if self.recognition_summary_printed:
+            return
+        if self.recognition_actions_started <= 0 and not self.recognition_results:
+            return
+        self.recognition_summary_printed = True
+        self.write_recognition_summary(mission_state)
+        rospy.logwarn("\n%s", self.recognition_summary_text(mission_state))
+        rospy.logwarn(
+            "B区识别结果已保存：%s", self.recognition_summary_path)
+
+    def on_shutdown(self):
+        state = getattr(self, "state", "SHUTDOWN")
+        self.print_recognition_summary(state)
 
     def fresh(self, stamp, timeout):
         return (
@@ -1600,6 +1678,9 @@ class CourseMissionManager:
         if waypoint["action"] == "recognize":
             if self.recognition_trigger_time == rospy.Time(0):
                 self.recognition_trigger_time = rospy.Time.now()
+                self.last_recognition_result = ""
+                self.last_recognition_wall_time = ""
+                self.recognition_actions_started += 1
                 self.recognition_trigger_pub.publish(String(data=waypoint["name"]))
                 rospy.logwarn("course recognition triggered at %s", waypoint["name"])
                 return
@@ -1609,6 +1690,11 @@ class CourseMissionManager:
                 rospy.logwarn(
                     "course recognition result at %s: %s",
                     waypoint["name"], self.last_recognition_result)
+                self.record_recognition_result(
+                    waypoint["name"],
+                    self.last_recognition_result,
+                    self.last_recognition_wall_time,
+                )
             else:
                 if (
                     rospy.Time.now() - self.recognition_trigger_time
@@ -1695,6 +1781,8 @@ class CourseMissionManager:
         if new_state == self.LAND:
             self.cancel_ego_target("mission entered LAND")
         self.publish_status()
+        if new_state in (self.DONE, self.FAILED, self.ABORT):
+            self.print_recognition_summary(new_state)
 
     def publish_status(self, done=None, failed=None):
         self.state_pub.publish(String(data=self.state))

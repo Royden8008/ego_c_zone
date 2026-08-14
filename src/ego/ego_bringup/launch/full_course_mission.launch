@@ -15,15 +15,15 @@
   <arg name="mavros_odom_topic" default="/mavros/local_position/odom"/> <!-- PX4 EKF 输出的实际执行状态。 -->
 
   <!-- ==================== EGO 地图和飞行约束 ==================== -->
-  <arg name="map_size_x" default="36"/> <!-- 重要：EGO 地图 X 尺寸，须覆盖全部航点并留出边界余量，单位 m。 -->
-  <arg name="map_size_y" default="36"/> <!-- 重要：EGO 地图 Y 尺寸；当前值用于约 14m x 15m 全赛道，单位 m。 -->
+  <arg name="map_size_x" default="40"/> <!-- 重要：EGO 地图 X 尺寸，须覆盖全部航点并留出边界余量，单位 m。 -->
+  <arg name="map_size_y" default="40"/> <!-- 重要：EGO 地图 Y 尺寸；当前值用于约 14m x 15m 全赛道，单位 m。 -->
   <arg name="planning_boundary_margin" default="2.0"/> <!-- 航点距 EGO 地图边界的最小检查余量，单位 m。 -->
   <arg name="map_size_z" default="2.1"/> <!-- EGO 体素地图的总高度范围，单位 m。 -->
   <arg name="local_update_range_z" default="2.2"/> <!-- 每次点云更新覆盖的垂直范围，单位 m。 -->
   <arg name="takeoff_z" default="1.35"/> <!-- 重要：绝对起飞悬停高度；要求起飞地面附近 FAST-LIO z 约为 0。 -->
   <arg name="flight_z_min" default="0.40"/> <!-- 重要：全任务允许的绝对最低规划和执行高度，单位 m。 -->
   <arg name="flight_z_max" default="1.75"/> <!-- 重要：全任务允许的绝对最高规划和执行高度，单位 m。 -->
-  <arg name="max_vel" default="0.30"/> <!-- 重要：EGO 三维合速度硬上限，单位 m/s。 -->
+  <arg name="max_vel" default="0.35"/> <!-- 重要：EGO 三维合速度硬上限，单位 m/s。 -->
   <arg name="max_acc" default="0.20"/> <!-- 重要：EGO 三维合加速度硬上限，单位 m/s^2。 -->
   <arg name="planning_horizon" default="5.0"/> <!-- EGO 局部规划向前看的距离，单位 m。 -->
   <arg name="obstacles_inflation" default="0.32"/> <!-- 重要：XY 圆形硬膨胀半径，应覆盖机体半径和误差余量，单位 m。 -->
@@ -41,16 +41,23 @@
   <arg name="height_corridor_margin" default="0.12"/> <!-- 航段走廊在起终点高度外增加的默认余量，单位 m。 -->
   <arg name="stop_horizontal_speed_max" default="0.10"/> <!-- stop 航点判定停稳时的最大水平速度，单位 m/s。 -->
   <arg name="stop_vertical_speed_max" default="0.05"/> <!-- stop 航点判定停稳时的最大垂直速度绝对值，单位 m/s。 -->
-  <arg name="pass_through_speed" default="0.12"/> <!-- pass_through 航点穿过中心时保留的默认速度，单位 m/s。 -->
+  <arg name="pass_through_speed" default="0.15"/> <!-- pass_through 航点穿过中心时保留的默认速度，单位 m/s。 -->
   <arg name="pass_through_lateral_tolerance" default="0.08"/> <!-- 实际越过中心平面时允许的最大径向误差，单位 m。 -->
 
   <!-- ==================== 实际轨迹偏差修正 ==================== -->
   <arg name="enable_tracking_error_replan" default="true"/> <!-- 完整赛道启用实际状态偏离规划轨迹后的纠偏重规划。 -->
-  <arg name="tracking_error_replan_distance" default="0.15"/> <!-- 三维总误差触发阈值，单位 m。 -->
-  <arg name="tracking_lateral_error_replan_distance" default="0.12"/> <!-- 相对轨迹切线的横向误差触发阈值，单位 m。 -->
+  <arg name="tracking_error_replan_distance" default="0.12"/> <!-- 三维总误差触发阈值，单位 m。 -->
+  <arg name="tracking_lateral_error_replan_distance" default="0.11"/> <!-- 相对轨迹切线的横向误差触发阈值，单位 m。 -->
   <arg name="tracking_error_replan_settle_time" default="0.4"/> <!-- 误差需持续超限的时间，避免单帧噪声触发，单位 s。 -->
   <arg name="tracking_error_replan_cooldown" default="1.0"/> <!-- 两次纠偏重规划之间的最短间隔，单位 s。 -->
   <arg name="start_tracking_monitor" default="true"/> <!-- 启动只读跟踪诊断节点，不直接改变控制权。 -->
+
+  <!-- ==================== B区按航点触发识别 ==================== -->
+  <arg name="start_b_zone_recognition" default="false"/> <!-- true 时启动 D435i；不影响未配置 recognize 的航点。 -->
+  <arg name="recognition_reference_dir" default="$(find ego_bringup)/config/b_zone_references"/> <!-- 四张已知物品参考图目录。 -->
+  <arg name="recognition_trigger_topic" default="/course_mission/recognition_trigger"/>
+  <arg name="recognition_result_topic" default="/course_mission/recognition_result"/>
+  <arg name="recognition_summary_dir" default="$(env HOME)/ego_ws_liuxin/flight_logs"/> <!-- 任务结束时保存集中汇总。 -->
 
   <!-- 启动正式全局定位。底层 launch 名称沿用 shadow_localization，但这里明确关闭影子模式。 -->
   <include file="$(find fast_lio_global_localization)/launch/shadow_localization.launch">
@@ -126,6 +133,9 @@
     <param name="adapter_enabled_param" value="/position_cmd_adapter/enabled"/> <!-- 任务管理器通过该参数切换 Adapter 是否执行 EGO。 -->
     <param name="force_hold_topic" value="/position_cmd_adapter/force_hold"/> <!-- 强制 Adapter 忽略轨迹并锁定实际位置。 -->
     <param name="ego_stop_topic" value="/drone_$(arg drone_id)_planning/stop"/> <!-- LAND/DONE/退出 OFFBOARD 时永久取消当前 EGO 目标。 -->
+    <param name="recognition_trigger_topic" value="$(arg recognition_trigger_topic)"/> <!-- 到达 action: recognize 航点并停稳、对准后触发。 -->
+    <param name="recognition_result_topic" value="$(arg recognition_result_topic)"/> <!-- 只接受本次触发之后的新结果。 -->
+    <param name="recognition_summary_dir" value="$(arg recognition_summary_dir)"/> <!-- 成功结果按发生顺序写入独立文本文件。 -->
 
     <!-- 高度走廊必须先由 EGO 确认，随后目标轨迹还需由 Adapter 按 generation 和 trajectory_id 验证。 -->
     <param name="height_corridor_topic" value="$(arg height_corridor_topic)"/>
@@ -156,7 +166,7 @@
 
     <!-- 新航点激活和命令新鲜度。 -->
     <param name="goal_prestream_time" value="0.8" type="double"/> <!-- 新目标发布并稳定预流后才允许进入 FLYING，单位 s。 -->
-    <param name="goal_activation_timeout" value="5.0" type="double"/> <!-- 等不到新 generation 对应轨迹执行时进入保护悬停，单位 s。 -->
+    <param name="goal_activation_timeout" value="8.0" type="double"/> <!-- 等不到新 generation 对应轨迹执行时进入保护悬停，单位 s。 -->
     <param name="goal_publish_rate" value="5.0" type="double"/> <!-- SEND_GOAL 阶段重复发布目标的频率，单位 Hz。 -->
     <param name="setpoint_timeout" value="0.5" type="double"/> <!-- PX4 setpoint 断流判定时间，单位 s。 -->
     <param name="velocity_timeout" value="0.3" type="double"/> <!-- FAST-LIO 有效速度的最大允许年龄，单位 s。 -->
@@ -188,5 +198,22 @@
     <param name="frame_error_limit" value="1.0" type="double"/> <!-- FAST-LIO 与 MAVROS 初始位置最大差值，单位 m。 -->
     <param name="frame_yaw_error_limit_deg" value="8.0" type="double"/> <!-- FAST-LIO 与 MAVROS 初始航向最大差值，单位 deg。 -->
     <param name="land_timeout" value="60.0" type="double"/> <!-- AUTO.LAND 后等待飞控解除武装的最长时间，单位 s。 -->
+  </node>
+
+  <!-- 相机未连接只会让 recognize 动作最终超时，不参与起飞许可。 -->
+  <node if="$(arg start_b_zone_recognition)" pkg="ego_bringup"
+        name="b_zone_image_recognizer" type="b_zone_image_recognizer.py"
+        output="screen" required="false">
+    <param name="trigger_topic" value="$(arg recognition_trigger_topic)"/>
+    <param name="result_topic" value="$(arg recognition_result_topic)"/>
+    <param name="ready_topic" value="/course_mission/recognition_ready"/>
+    <param name="status_topic" value="/course_mission/recognition_status"/>
+    <param name="reference_dir" value="$(arg recognition_reference_dir)"/>
+    <param name="width" value="1280" type="int"/>
+    <param name="height" value="720" type="int"/>
+    <param name="fps" value="30" type="int"/>
+    <param name="max_exposure_us" value="8000" type="int"/>
+    <param name="vote_window" value="5" type="int"/>
+    <param name="required_votes" value="3" type="int"/>
   </node>
 </launch>

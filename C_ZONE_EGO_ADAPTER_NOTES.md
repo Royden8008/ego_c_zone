@@ -464,3 +464,74 @@ upper = max(start_z, goal_z) + height_corridor_margin
 - 每次发布穿越 B 样条前，EGO 检查轨迹是否真正越过 CENTER 法平面，以及越过时距离中心是否不超过 `pass_through_lateral_tolerance`。绕开圈心的候选轨迹不会发布，上一条仍安全的轨迹继续执行并重试规划。
 - 新增 `manager/pass_through_retime_distance=1.0m` 和 `manager/pass_through_time_scale=1.2`。短距离且终点速度非零的穿越轨迹单独按速度、加速度重新计算时间，避免约 `0.5m` 被固定分配约 `12s`；最终仍必须通过三维速度、加速度和碰撞检查。
 - 当前 `small_field_v1` 的穿越点已设置 `hold_entry_yaw: true`。Release 编译通过；任务管理器 21 项、adapter 18 项、录点 3 项、真实 ROS 消息传输 1 项以及相关 C++ 测试全部通过。完整任务使用实际地图和航点文件成功展开为 6 个节点。
+# 2026-08-12 B区按航点触发识别
+
+- `action: recognize` 航点到达、停稳并完成航向对准后，任务管理器发布
+  `/course_mission/recognition_trigger`。
+- `b_zone_image_recognizer.py` 复用 `D435i_test` 的 SIFT、RANSAC 和多帧投票逻辑，
+  只在收到触发后执行识别，并通过 `/course_mission/recognition_result` 返回一次结果。
+- 识别航点数量不限制；可以先只配置一个识别点测试，不因 D435i 未就绪而拒绝起飞。
+- 成功结果会按顺序暂存。任务进入 `DONE`、`FAILED`、`ABORT` 或进程退出时，终端会
+  集中显示，并保存到 `flight_logs/b_zone_recognition_YYYYMMDD_HHMMSS.txt`。
+- 完整任务默认不启动相机节点。需要识别时在原启动命令末尾增加
+  `start_b_zone_recognition:=true`。
+
+## 2026-08-14 14:36:53 CST：两次失败实飞复盘与识别触发修复
+
+对应数据：
+
+- `rosbags/c_zone_20260812_163405.bag`
+- `rosbags/c_zone_20260812_163706.bag`
+- `flight_logs/full_course_terminal_20260812_163356.log`
+- `flight_logs/full_course_terminal_20260812_163657.log`
+
+### 第一次飞行现象和原因
+
+- 无人机正常起飞到约 `1.3m`，任务正确加载 `EXIT`，局部目标始终约为
+  `(3.21, -0.09, 1.34)`，没有出现目标坐标写反或目标突然变化。
+- 第一批 EGO 轨迹主要向侧面绕障。飞行约 `4s` 后，实际位置与规划轨迹的总误差约
+  `0.167m`、横向误差约 `0.166m`，达到纠偏条件，EGO 从实际 odom 状态重新规划。
+- 纠偏后的第 9 条轨迹明确要求先经过约 `(-0.37, 1.09)`，再转回
+  `(3.21, -0.09)`。因此肉眼看到的“起飞后有向后走的趋势”是 EGO 主动选择了先向
+  后侧绕行的路线，不是 PX4 漂移，也不是 adapter 自己产生了反向命令。
+- 发生改线时，诊断中实际位置到最近膨胀体素中心约为 `0.29～0.36m`。EGO 没有
+  “只能朝目标越来越近”的约束；实时点云、纠偏时刻和 `use_distinctive_trajs=true`
+  会共同影响它选择哪一侧绕障，因此不同架次可能选择不同路线。
+- 本次只执行 `EXIT` 约 `5s`，随后 `/mavros/state` 同时出现
+  `OFFBOARD -> POSCTL` 和 `manual_input: false -> true`。任务管理器按设计取消 EGO
+  并进入 `FAILED`。若当时是主动拨遥控器接管，这属于人工中止；bag 不能证明该绕行
+  路线最终无法到达 `EXIT`，因为第二次飞行同一路段约 `26s` 后成功到达。
+- 本轮没有通过缩小膨胀、修改 `blind` 或放宽安全参数来掩盖该现象。若起点后方在
+  正式场地中不可飞，应使用中间引导点、虚拟边界或明确的禁止反向约束，而不是只靠
+  调碰撞代价参数。
+
+### 第二次飞行现象和根因
+
+- D435i 正常打开并进入 `READY`；无人机正常到达 `EXIT`，随后到达
+  `RECOGNIZE_1`，停稳并完成航向对准。
+- 任务发布 `/course_mission/recognition_trigger` 后，识别回调立即异常：
+
+```text
+AttributeError: 'StableTargetTracker' object has no attribute 'clear'
+```
+
+- 相机和航点流程没有故障，但识别程序在真正处理图像前已经退出本次回调，因此没有
+  发布识别结果。任务等待约 `8s` 后按 `action_timeout` 进入 `FAILED`，最终汇总显示
+  “没有获得有效识别结果”。
+- 根因是接入任务流程时，ROS 节点需要在每次新触发前清除上一轮多帧投票，但复用的
+  `StableTargetTracker` 类没有提供 `clear()`。原有测试只检查了识别算法和任务汇总，
+  没有直接执行真实触发回调，所以没有提前发现该接口缺失。
+
+### 已完成的解决办法
+
+- 在 `d435i_image_detector.py` 的 `StableTargetTracker` 中新增 `clear()`：清空历史
+  投票、锁定类别和最后识别时间，保证不同识别航点之间不会沿用旧结果。
+- 在 `b_zone_image_recognizer.py` 中把“确认当前触发、更新多帧投票、完成后清空状态”
+  放在同一把锁内，避免相机处理线程和新的 ROS 触发同时修改识别状态。
+- 新增 `test_b_zone_image_recognizer.py`，直接调用真实 `trigger_cb()`，验证收到
+  `RECOGNIZE_1` 后能够清空旧投票并进入 `RECOGNIZING`，以后相同接口错误会在地面
+  测试时被发现。
+- 修正 ROS 通信测试的可执行入口，保证 `CourseGoal` 真实发布/订阅测试确实运行，而
+  不是因为找不到测试节点被跳过。
+- Release 编译通过；`ego_bringup` 汇总测试结果为 `46 tests, 0 errors,
+  0 failures`。下次测试前必须完全关闭并重启任务节点，才能加载新的识别代码。
