@@ -1997,10 +1997,17 @@ class CourseMissionManager:
                     self.current_waypoint["name"], center_distance,
                     signed_distance, lateral_distance, switch_ready)
                 if missed_plane:
-                    self.enter_sensor_fault_hold(
-                        "pass-through %s crossed center plane with %.2fm "
-                        "lateral error"
-                        % (self.current_waypoint["name"], lateral_distance))
+                    next_name = self.waypoints[self.waypoint_index + 1]["name"]
+                    rospy.logerr(
+                        "course pass-through %s crossed center plane with %.2fm "
+                        "lateral error (limit %.2fm); continuing to %s instead "
+                        "of holding inside the gate",
+                        self.current_waypoint["name"],
+                        lateral_distance,
+                        self.current_waypoint["pass_through_lateral_tolerance"],
+                        next_name,
+                    )
+                    self.complete_waypoint()
                     return
                 if switch_ready:
                     self.complete_waypoint()

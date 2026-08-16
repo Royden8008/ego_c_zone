@@ -11,6 +11,7 @@ from unittest import mock
 import rospy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import PoseStamped, TransformStamped
+from mavros_msgs.msg import State
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float64MultiArray, UInt64MultiArray
 from traj_utils.msg import CourseGoal
@@ -501,7 +502,7 @@ class CourseMissionManagerTest(unittest.TestCase):
         self.assertAlmostEqual(signed, 0.01)
         self.assertAlmostEqual(lateral, 0.05)
 
-    def test_pass_through_rejects_crossing_plane_outside_lateral_limit(self):
+    def test_pass_through_detects_crossing_plane_outside_lateral_limit(self):
         manager = self.bare_manager()
         manager.current_waypoint = {
             "allow_local_odom_only": False,
@@ -529,6 +530,48 @@ class CourseMissionManagerTest(unittest.TestCase):
         self.assertFalse(ready)
         self.assertTrue(missed)
         self.assertAlmostEqual(lateral, 0.09)
+
+    def test_pass_through_missed_plane_continues_to_next_waypoint(self):
+        manager = self.bare_manager()
+        manager.state = manager.FLYING
+        manager.current_waypoint = {
+            "name": "GATE_CENTER",
+            "behavior": "pass_through",
+            "action": "none",
+            "align_yaw": False,
+            "allow_local_odom_only": False,
+            "pass_through_lateral_tolerance": 0.08,
+            "timeout": 45.0,
+        }
+        manager.waypoints = [
+            manager.current_waypoint,
+            {"name": "GATE_AFTER", "behavior": "stop"},
+        ]
+        manager.waypoint_index = 0
+        manager.last_log_state = manager.FLYING
+        manager.pending_async_fault = ""
+        manager.monitor_navigation_inputs_or_hold = lambda _state: True
+        manager.adapter_fault = False
+        manager.mavros_state = State()
+        manager.mavros_state.mode = "OFFBOARD"
+        manager.mavros_state.armed = True
+        manager.last_setpoint_time = rospy.Time.now()
+        manager.setpoint_timeout = 0.5
+        manager.global_ready = lambda _allow_stale: True
+        manager.global_invalid_since = rospy.Time(0)
+        manager.maybe_refresh_goal = lambda: False
+        manager.waypoint_error = lambda: (0.10, 0.02, "map")
+        manager.pass_through_switch_status = lambda: (
+            False, True, 0.01, 0.09, 0.09)
+        manager.transition = lambda state: setattr(manager, "state", state)
+        manager.force_hold_pub = FakePublisher()
+
+        manager.step()
+
+        self.assertEqual(manager.waypoint_index, 1)
+        self.assertEqual(manager.state, manager.LOAD_WAYPOINT)
+        self.assertTrue(manager.hot_switch_pending)
+        self.assertEqual(manager.force_hold_pub.messages, [])
 
     def test_pause_recovers_to_same_waypoint_without_advancing(self):
         manager = self.bare_manager()

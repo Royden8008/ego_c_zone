@@ -43,7 +43,7 @@ waypoints:
   # behavior: pass_through  # 实际越过中心平面后切换下一点
   # switch_radius: 0.10     # 保留的记录参数；穿圈完成以中心平面为准
   # pass_through_speed: 0.12 # 穿过该点时保留的速度，方向自动指向下一点
-  # pass_through_lateral_tolerance: 0.08 # 越过中心平面时允许的最大径向误差
+  # pass_through_lateral_tolerance: 0.08 # 越过中心平面时的径向误差告警线；超线仍继续飞向圈后点，避免停在圈内
   # hold_entry_yaw: true    # 锁住进入该段时的实际航向，与航点名称无关
   # tolerance_xy: 0.08      # 水平到达误差
   # tolerance_z: 0.06       # 高度到达误差
