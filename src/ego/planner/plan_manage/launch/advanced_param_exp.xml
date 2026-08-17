@@ -45,6 +45,9 @@
   <arg name="tracking_lateral_error_replan_distance" default="0.12"/>
   <arg name="tracking_error_replan_settle_time" default="0.4"/>
   <arg name="tracking_error_replan_cooldown" default="1.0"/>
+  <arg name="tracking_recovery_time_scale" default="1.4"/> <!-- 纠偏期间给轨迹增加的时间倍率；越大越慢。 -->
+  <arg name="tracking_recovery_release_ratio" default="0.65"/> <!-- 误差降到触发线的该比例以下才准备恢复正常速度。 -->
+  <arg name="tracking_recovery_release_settle_time" default="1.0"/> <!-- 误差持续稳定后才退出纠偏，避免来回切换。 -->
 
   <!-- 预置航点参数仅在 flight_type=2 时使用；C 区当前 flight_type=1，接收外部目标。 -->
   <arg name="point_num"/>
@@ -107,6 +110,9 @@
     <param name="fsm/tracking_lateral_error_replan_distance" value="$(arg tracking_lateral_error_replan_distance)" type="double"/>
     <param name="fsm/tracking_error_replan_settle_time" value="$(arg tracking_error_replan_settle_time)" type="double"/>
     <param name="fsm/tracking_error_replan_cooldown" value="$(arg tracking_error_replan_cooldown)" type="double"/>
+    <param name="fsm/tracking_recovery_time_scale" value="$(arg tracking_recovery_time_scale)" type="double"/>
+    <param name="fsm/tracking_recovery_release_ratio" value="$(arg tracking_recovery_release_ratio)" type="double"/>
+    <param name="fsm/tracking_recovery_release_settle_time" value="$(arg tracking_recovery_release_settle_time)" type="double"/>
     <param name="fsm/manual_target_z" value="$(arg manual_target_z)" type="double"/> <!-- 重要：flight_type=1 时采用的目标高度。 -->
     <param name="fsm/use_goal_z" value="$(arg use_goal_z)" type="bool"/> <!-- 完整赛道可启用逐航点高度；旧任务默认关闭。 -->
     <param name="fsm/course_goal_topic" value="$(arg course_goal_topic)"/> <!-- 独立 generation 字段不会被 ROS 序列化覆盖。 -->

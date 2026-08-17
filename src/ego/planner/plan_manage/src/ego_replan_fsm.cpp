@@ -1,6 +1,7 @@
 
 #include <plan_manage/ego_replan_fsm.h>
 #include <plan_manage/pass_through_constraint.h>
+#include <plan_manage/tracking_recovery_policy.h>
 
 namespace ego_planner
 {
@@ -15,6 +16,8 @@ namespace ego_planner
     emergency_stop_ready_since_ = ros::Time(0);
     tracking_error_since_ = ros::Time(0);
     last_tracking_error_replan_ = ros::Time(0);
+    tracking_recovery_good_since_ = ros::Time(0);
+    tracking_recovery_active_ = false;
     active_goal_generation_ = 0;
     active_goal_id_ = 0;
     last_course_planning_failure_ = ros::Time(0);
@@ -46,6 +49,10 @@ namespace ego_planner
     nh.param("fsm/tracking_error_replan_settle_time",
              tracking_error_replan_settle_time_, 0.4);
     nh.param("fsm/tracking_error_replan_cooldown", tracking_error_replan_cooldown_, 1.0);
+    nh.param("fsm/tracking_recovery_time_scale", tracking_recovery_time_scale_, 1.4);
+    nh.param("fsm/tracking_recovery_release_ratio", tracking_recovery_release_ratio_, 0.65);
+    nh.param("fsm/tracking_recovery_release_settle_time",
+             tracking_recovery_release_settle_time_, 1.0);
     nh.param<std::string>("fsm/course_goal_topic", course_goal_topic_, "");
     nh.param<std::string>("fsm/goal_trajectory_ack_topic", goal_trajectory_ack_topic_, "");
     nh.param("fsm/course_planning_failure_retry_interval",
@@ -63,10 +70,17 @@ namespace ego_planner
          !std::isfinite(tracking_lateral_error_replan_distance_) ||
          !std::isfinite(tracking_error_replan_settle_time_) ||
          !std::isfinite(tracking_error_replan_cooldown_) ||
+         !std::isfinite(tracking_recovery_time_scale_) ||
+         !std::isfinite(tracking_recovery_release_ratio_) ||
+         !std::isfinite(tracking_recovery_release_settle_time_) ||
          tracking_error_replan_distance_ <= 0.0 ||
          tracking_lateral_error_replan_distance_ <= 0.0 ||
          tracking_error_replan_settle_time_ <= 0.0 ||
-         tracking_error_replan_cooldown_ < 0.0))
+         tracking_error_replan_cooldown_ < 0.0 ||
+         tracking_recovery_time_scale_ < 1.0 ||
+         tracking_recovery_release_ratio_ <= 0.0 ||
+         tracking_recovery_release_ratio_ >= 1.0 ||
+         tracking_recovery_release_settle_time_ <= 0.0))
     {
       ROS_FATAL("Invalid tracking-error replanning configuration.");
       ros::shutdown();
@@ -264,6 +278,8 @@ namespace ego_planner
 
       end_vel_ = terminal_velocity;
       stop_at_goal_ = stop_at_goal;
+      tracking_recovery_good_since_ = ros::Time(0);
+      tracking_recovery_active_ = false;
       have_target_ = true;
       have_new_target_ = true;
 
@@ -498,6 +514,8 @@ namespace ego_planner
     flag_escape_emergency_ = false;
     emergency_stop_ready_since_ = ros::Time(0);
     tracking_error_since_ = ros::Time(0);
+    tracking_recovery_good_since_ = ros::Time(0);
+    tracking_recovery_active_ = false;
     active_goal_generation_ = 0;
     active_goal_id_ = 0;
     hold_course_yaw_ = false;
@@ -837,7 +855,7 @@ namespace ego_planner
             if (elapsed < 0.0)
               last_course_planning_failure_ = ros::Time(0);
           }
-          bool success = planFromGlobalTraj(10); // zx-todo
+          bool success = planFromGlobalTraj(10, currentPlanningTimeScale()); // zx-todo
           if (success)
           {
             last_course_planning_failure_ = ros::Time(0);
@@ -886,7 +904,7 @@ namespace ego_planner
           last_course_planning_failure_ = ros::Time(0);
       }
 
-      bool success = planFromGlobalTraj(10); // zx-todo
+      bool success = planFromGlobalTraj(10, currentPlanningTimeScale()); // zx-todo
       if (success)
       {
         last_course_planning_failure_ = ros::Time(0);
@@ -959,6 +977,31 @@ namespace ego_planner
             tracking_error > tracking_error_replan_distance_ ||
             lateral_error > tracking_lateral_error_replan_distance_;
 
+        if (tracking_recovery_active_)
+        {
+          if (trackingRecoveryErrorSettled(
+                  tracking_error, lateral_error,
+                  tracking_error_replan_distance_,
+                  tracking_lateral_error_replan_distance_,
+                  tracking_recovery_release_ratio_))
+          {
+            if (tracking_recovery_good_since_.isZero())
+              tracking_recovery_good_since_ = time_now;
+            else if ((time_now - tracking_recovery_good_since_).toSec() >=
+                     tracking_recovery_release_settle_time_)
+            {
+              tracking_recovery_active_ = false;
+              tracking_recovery_good_since_ = ros::Time(0);
+              ROS_WARN("Tracking recovery complete: total=%.3fm lateral=%.3fm; returning to normal trajectory timing.",
+                       tracking_error, lateral_error);
+            }
+          }
+          else
+          {
+            tracking_recovery_good_since_ = ros::Time(0);
+          }
+        }
+
         if (!error_exceeded)
         {
           tracking_error_since_ = ros::Time(0);
@@ -975,9 +1018,16 @@ namespace ego_planner
         {
           ROS_WARN("Actual state departed from planned trajectory: total=%.3fm lateral=%.3fm; replanning from odometry.",
                    tracking_error, lateral_error);
+          if (!tracking_recovery_active_)
+          {
+            ROS_WARN("Tracking recovery enabled: new trajectories use %.2fx more time until tracking stabilizes.",
+                     tracking_recovery_time_scale_);
+          }
+          tracking_recovery_active_ = true;
+          tracking_recovery_good_since_ = ros::Time(0);
           last_tracking_error_replan_ = time_now;
           tracking_error_since_ = ros::Time(0);
-          if (planFromGlobalTraj(3))
+          if (planFromGlobalTraj(3, currentPlanningTimeScale()))
           {
             changeFSMExecState(EXEC_TRAJ, "TRACKING");
             publishSwarmTrajs(false);
@@ -1009,6 +1059,8 @@ namespace ego_planner
         {
           have_target_ = false;
           have_trigger_ = false;
+          tracking_recovery_active_ = false;
+          tracking_recovery_good_since_ = ros::Time(0);
 
           if (target_type_ == TARGET_TYPE::PRESET_TARGET)
           {
@@ -1071,7 +1123,8 @@ namespace ego_planner
     exec_timer_.start();
   }
 
-  bool EGOReplanFSM::planFromGlobalTraj(const int trial_times /*=1*/) //zx-todo
+  bool EGOReplanFSM::planFromGlobalTraj(const int trial_times /*=1*/,
+                                        double initial_time_scale) //zx-todo
   {
     if (!velocityStateValid(ros::Time::now()))
       return false;
@@ -1087,7 +1140,7 @@ namespace ego_planner
 
     for (int i = 0; i < trial_times; i++)
     {
-      if (callReboundReplan(true, flag_random_poly_init))
+      if (callReboundReplan(true, flag_random_poly_init, initial_time_scale))
       {
         return true;
       }
@@ -1104,21 +1157,35 @@ namespace ego_planner
 
     //cout << "info->velocity_traj_=" << info->velocity_traj_.get_control_points() << endl;
 
-    start_pt_ = info->position_traj_.evaluateDeBoorT(t_cur);
-    start_vel_ = info->velocity_traj_.evaluateDeBoorT(t_cur);
-    start_acc_ = info->acceleration_traj_.evaluateDeBoorT(t_cur);
+    const bool plan_from_actual = have_new_target_ || tracking_recovery_active_;
+    if (plan_from_actual)
+    {
+      if (!velocityStateValid(time_now))
+        return false;
+      start_pt_ = odom_pos_;
+      start_vel_ = odom_vel_;
+      start_acc_.setZero();
+    }
+    else
+    {
+      start_pt_ = info->position_traj_.evaluateDeBoorT(t_cur);
+      start_vel_ = info->velocity_traj_.evaluateDeBoorT(t_cur);
+      start_acc_ = info->acceleration_traj_.evaluateDeBoorT(t_cur);
+    }
 
-    bool success = callReboundReplan(false, false);
+    const double initial_time_scale = currentPlanningTimeScale();
+    bool success = callReboundReplan(plan_from_actual, false,
+                                     initial_time_scale);
 
     if (!success)
     {
-      success = callReboundReplan(true, false);
+      success = callReboundReplan(true, false, initial_time_scale);
       //changeFSMExecState(EXEC_TRAJ, "FSM");
       if (!success)
       {
         for (int i = 0; i < trial_times; i++)
         {
-          success = callReboundReplan(true, true);
+          success = callReboundReplan(true, true, initial_time_scale);
           if (success)
             break;
         }
@@ -1210,7 +1277,15 @@ namespace ego_planner
     }
   }
 
-  bool EGOReplanFSM::callReboundReplan(bool flag_use_poly_init, bool flag_randomPolyTraj)
+  double EGOReplanFSM::currentPlanningTimeScale() const
+  {
+    return trackingRecoveryTimeScale(
+        tracking_recovery_active_, tracking_recovery_time_scale_);
+  }
+
+  bool EGOReplanFSM::callReboundReplan(bool flag_use_poly_init,
+                                       bool flag_randomPolyTraj,
+                                       double initial_time_scale)
   {
 
     getLocalTarget();
@@ -1222,7 +1297,7 @@ namespace ego_planner
     bool plan_and_refine_success = planner_manager_->reboundReplan(
         start_pt_, start_vel_, start_acc_, local_target_pt_, local_target_vel_,
         (have_new_target_ || flag_use_poly_init), flag_randomPolyTraj,
-        fix_course_terminal_state);
+        fix_course_terminal_state, initial_time_scale);
     have_new_target_ = false;
 
     if (plan_and_refine_success && has_pass_through_constraint_)

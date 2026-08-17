@@ -78,6 +78,8 @@ namespace ego_planner
     double course_planning_failure_retry_interval_;
     double tracking_error_replan_distance_, tracking_lateral_error_replan_distance_;
     double tracking_error_replan_settle_time_, tracking_error_replan_cooldown_;
+    double tracking_recovery_time_scale_, tracking_recovery_release_ratio_;
+    double tracking_recovery_release_settle_time_;
 
     /* planning data */
     bool have_trigger_, have_target_, have_odom_, have_new_target_, have_recv_pre_agent_;
@@ -88,8 +90,10 @@ namespace ego_planner
     Eigen::Quaterniond odom_orient_;
     ros::Time odom_velocity_stamp_, emergency_stop_ready_since_;
     ros::Time tracking_error_since_, last_tracking_error_replan_;
+    ros::Time tracking_recovery_good_since_;
     ros::Time last_course_planning_failure_;
     bool have_valid_velocity_;
+    bool tracking_recovery_active_;
 
     Eigen::Vector3d init_pt_, start_pt_, start_vel_, start_acc_, start_yaw_; // start state
     Eigen::Vector3d end_pt_, end_vel_;                                       // goal state
@@ -108,10 +112,13 @@ namespace ego_planner
     ros::Publisher goal_trajectory_ack_pub_;
 
     /* helper functions */
-    bool callReboundReplan(bool flag_use_poly_init, bool flag_randomPolyTraj); // front-end and back-end method
+    bool callReboundReplan(bool flag_use_poly_init, bool flag_randomPolyTraj,
+                           double initial_time_scale = 1.0); // front-end and back-end method
     bool callEmergencyStop(Eigen::Vector3d stop_pos);                          // front-end and back-end method
-    bool planFromGlobalTraj(const int trial_times = 1);
+    bool planFromGlobalTraj(const int trial_times = 1,
+                            double initial_time_scale = 1.0);
     bool planFromCurrentTraj(const int trial_times = 1);
+    double currentPlanningTimeScale() const;
 
     /* return value: std::pair< Times of the same state be continuously called, current continuously called state > */
     void changeFSMExecState(FSM_EXEC_STATE new_state, string pos_call);

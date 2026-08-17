@@ -54,6 +54,9 @@
   <arg name="tracking_lateral_error_replan_distance" default="0.11"/> <!-- 相对轨迹切线的横向误差触发阈值，单位 m。 -->
   <arg name="tracking_error_replan_settle_time" default="0.4"/> <!-- 误差需持续超限的时间，避免单帧噪声触发，单位 s。 -->
   <arg name="tracking_error_replan_cooldown" default="1.0"/> <!-- 两次纠偏重规划之间的最短间隔，单位 s。 -->
+  <arg name="tracking_recovery_time_scale" default="1.4"/> <!-- 偏差超限后轨迹时间放大40%，让飞机有时间追上。 -->
+  <arg name="tracking_recovery_release_ratio" default="0.65"/> <!-- 总误差和横向误差均降至触发线65%以下才准备恢复。 -->
+  <arg name="tracking_recovery_release_settle_time" default="1.0"/> <!-- 连续稳定1秒后恢复正常轨迹速度。 -->
   <arg name="start_tracking_monitor" default="true"/> <!-- 启动只读跟踪诊断节点，不直接改变控制权。 -->
 
   <!-- ==================== B区按航点触发识别 ==================== -->
@@ -113,6 +116,9 @@
     <arg name="tracking_lateral_error_replan_distance" value="$(arg tracking_lateral_error_replan_distance)"/> <!-- 横向偏差阈值。 -->
     <arg name="tracking_error_replan_settle_time" value="$(arg tracking_error_replan_settle_time)"/> <!-- 超限持续时间。 -->
     <arg name="tracking_error_replan_cooldown" value="$(arg tracking_error_replan_cooldown)"/> <!-- 纠偏冷却时间。 -->
+    <arg name="tracking_recovery_time_scale" value="$(arg tracking_recovery_time_scale)"/> <!-- 纠偏轨迹降速倍率。 -->
+    <arg name="tracking_recovery_release_ratio" value="$(arg tracking_recovery_release_ratio)"/> <!-- 退出纠偏的迟滞比例。 -->
+    <arg name="tracking_recovery_release_settle_time" value="$(arg tracking_recovery_release_settle_time)"/> <!-- 退出纠偏前稳定时间。 -->
     <arg name="adapter_enabled" value="false"/> <!-- 启动时关闭 Adapter，由任务管理器完成起飞后再接管。 -->
     <arg name="publish_terminal_hold" value="true"/> <!-- B 样条结束后 traj_server 持续发布精确终点。 -->
     <arg name="start_tracking_monitor" value="$(arg start_tracking_monitor)"/> <!-- 启动只读跟踪偏差监测。 -->

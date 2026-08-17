@@ -83,4 +83,10 @@ if(CATKIN_ENABLE_TESTING)
   if(TARGET test_close_goal_stop_trajectory)
     target_link_libraries(test_close_goal_stop_trajectory ${catkin_LIBRARIES})
   endif()
+
+  catkin_add_gtest(test_tracking_recovery_policy
+    test/test_tracking_recovery_policy.cpp)
+  if(TARGET test_tracking_recovery_policy)
+    target_link_libraries(test_tracking_recovery_policy ${catkin_LIBRARIES})
+  endif()
 endif()

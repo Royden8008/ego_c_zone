@@ -39,6 +39,9 @@
   <arg name="tracking_lateral_error_replan_distance" default="0.12"/>
   <arg name="tracking_error_replan_settle_time" default="0.4"/>
   <arg name="tracking_error_replan_cooldown" default="1.0"/>
+  <arg name="tracking_recovery_time_scale" default="1.4"/>
+  <arg name="tracking_recovery_release_ratio" default="0.65"/>
+  <arg name="tracking_recovery_release_settle_time" default="1.0"/>
   <arg name="adapter_enabled" default="false"/> <!-- 适配器默认关闭，避免一启动就抢 /mavros/setpoint_raw/local 控制权。 -->
   <arg name="publish_terminal_hold" default="true"/> <!-- true=轨迹结束后 traj_server 持续发布精确终点，供实机收敛。 -->
   <arg name="start_tracking_monitor" default="true"/> <!-- true=只记录实际状态与规划轨迹偏差，不触发任何控制动作。 -->
@@ -115,6 +118,9 @@
     <arg name="tracking_lateral_error_replan_distance" value="$(arg tracking_lateral_error_replan_distance)"/>
     <arg name="tracking_error_replan_settle_time" value="$(arg tracking_error_replan_settle_time)"/>
     <arg name="tracking_error_replan_cooldown" value="$(arg tracking_error_replan_cooldown)"/>
+    <arg name="tracking_recovery_time_scale" value="$(arg tracking_recovery_time_scale)"/>
+    <arg name="tracking_recovery_release_ratio" value="$(arg tracking_recovery_release_ratio)"/>
+    <arg name="tracking_recovery_release_settle_time" value="$(arg tracking_recovery_release_settle_time)"/>
     <arg name="use_distinctive_trajs" value="true"/> <!-- 不启用多候选差异化轨迹，保持单机简单测试。 -->
     <arg name="flight_type" value="$(arg flight_type)"/> <!-- 传入 EGO 目标模式。 -->
     <arg name="point_num" value="$(arg point_num)"/> <!-- 传入预置航点数量。 -->

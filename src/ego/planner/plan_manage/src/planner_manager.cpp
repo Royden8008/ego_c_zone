@@ -102,8 +102,14 @@ namespace ego_planner
   bool EGOPlannerManager::reboundReplan(Eigen::Vector3d start_pt, Eigen::Vector3d start_vel,
                                         Eigen::Vector3d start_acc, Eigen::Vector3d local_target_pt,
                                         Eigen::Vector3d local_target_vel, bool flag_polyInit,
-                                        bool flag_randomPolyTraj, bool fix_terminal_state)
+                                        bool flag_randomPolyTraj, bool fix_terminal_state,
+                                        double initial_time_scale)
   {
+    if (!std::isfinite(initial_time_scale) || initial_time_scale < 1.0)
+    {
+      ROS_ERROR("Invalid initial trajectory time scale: %.3f", initial_time_scale);
+      return false;
+    }
     static int count = 0;
     bool terminal_retime_applied = false;
     double terminal_retime_nominal_duration = 0.0;
@@ -120,7 +126,8 @@ namespace ego_planner
             pp_.close_goal_stop_max_start_speed_))
     {
       return tryCloseGoalStopTrajectory(
-          start_pt, start_vel, start_acc, local_target_pt);
+          start_pt, start_vel, start_acc, local_target_pt,
+          initial_time_scale);
     }
 
     if ((start_pt - local_target_pt).norm() < 0.2)
@@ -136,7 +143,10 @@ namespace ego_planner
     ros::Duration t_init, t_opt, t_refine;
 
     /*** STEP 1: INIT ***/
-    double ts = (start_pt - local_target_pt).norm() > 0.1 ? pp_.ctrl_pt_dist / pp_.max_vel_ * 1.5 : pp_.ctrl_pt_dist / pp_.max_vel_ * 5; // pp_.ctrl_pt_dist / pp_.max_vel_ is too tense, and will surely exceed the acc/vel limits
+    double ts = ((start_pt - local_target_pt).norm() > 0.1
+                     ? pp_.ctrl_pt_dist / pp_.max_vel_ * 1.5
+                     : pp_.ctrl_pt_dist / pp_.max_vel_ * 5) *
+                initial_time_scale; // A recovery trajectory deliberately uses more time.
     vector<Eigen::Vector3d> point_set, start_end_derivatives;
     static bool flag_first_call = true, flag_force_polynomial = false;
     bool flag_regenerate = false;
@@ -154,7 +164,12 @@ namespace ego_planner
         PolynomialTraj gl_traj;
 
         double dist = (start_pt - local_target_pt).norm();
-        double time = pow(pp_.max_vel_, 2) / pp_.max_acc_ > dist ? sqrt(dist / pp_.max_acc_) : (dist - pow(pp_.max_vel_, 2) / pp_.max_acc_) / pp_.max_vel_ + 2 * pp_.max_vel_ / pp_.max_acc_;
+        double time = (pow(pp_.max_vel_, 2) / pp_.max_acc_ > dist
+                           ? sqrt(dist / pp_.max_acc_)
+                           : (dist - pow(pp_.max_vel_, 2) / pp_.max_acc_) /
+                                     pp_.max_vel_ +
+                                 2 * pp_.max_vel_ / pp_.max_acc_) *
+                      initial_time_scale;
 
         if (!flag_randomPolyTraj)
         {
@@ -612,12 +627,13 @@ namespace ego_planner
 
   bool EGOPlannerManager::tryCloseGoalStopTrajectory(
       const Eigen::Vector3d &start_pt, const Eigen::Vector3d &start_vel,
-      const Eigen::Vector3d &start_acc, const Eigen::Vector3d &target_pt)
+      const Eigen::Vector3d &start_acc, const Eigen::Vector3d &target_pt,
+      double initial_time_scale)
   {
     const double distance = (target_pt - start_pt).norm();
     double duration = closeGoalStopDuration(
         distance, start_vel.norm(), pp_.max_vel_, pp_.max_acc_,
-        pp_.close_goal_stop_time_scale_);
+        pp_.close_goal_stop_time_scale_) * initial_time_scale;
     if (!std::isfinite(duration) || duration <= 0.0)
       return false;
 
