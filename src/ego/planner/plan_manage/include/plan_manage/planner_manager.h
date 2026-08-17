@@ -74,6 +74,10 @@ namespace ego_planner
                         const Eigen::Vector3d &terminal_position, bool fix_terminal_state,
                         double ratio, double &ts, Eigen::MatrixXd &optimal_control_points);
 
+    bool tryCloseGoalStopTrajectory(
+        const Eigen::Vector3d &start_pt, const Eigen::Vector3d &start_vel,
+        const Eigen::Vector3d &start_acc, const Eigen::Vector3d &target_pt);
+
     // !SECTION stable
 
     // SECTION developing

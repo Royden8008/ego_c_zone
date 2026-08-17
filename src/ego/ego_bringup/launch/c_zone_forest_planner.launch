@@ -31,6 +31,10 @@
   <arg name="adapter_executing_goal_topic" default=""/> <!-- Adapter 当前实际执行的完整任务目标；单独C区关闭。 -->
   <arg name="enable_tracking_error_replan" default="false"/> <!-- 单独C区默认保持此前实飞行为；完整赛道显式开启。 -->
   <arg name="feasibility_tolerance" default="0.05"/> <!-- 轨迹动力学验收比例余量。 -->
+  <arg name="enable_close_goal_stop_trajectory" default="false"/> <!-- 独立C区默认关闭，完整赛道显式开启。 -->
+  <arg name="close_goal_stop_max_distance" default="0.25"/>
+  <arg name="close_goal_stop_max_start_speed" default="0.12"/>
+  <arg name="close_goal_stop_time_scale" default="1.25"/>
   <arg name="tracking_error_replan_distance" default="0.15"/>
   <arg name="tracking_lateral_error_replan_distance" default="0.12"/>
   <arg name="tracking_error_replan_settle_time" default="0.4"/>
@@ -103,6 +107,10 @@
     <arg name="course_planning_failure_retry_interval" value="$(arg course_planning_failure_retry_interval)"/> <!-- 规划失败重试限频。 -->
     <arg name="enable_tracking_error_replan" value="$(arg enable_tracking_error_replan)"/>
     <arg name="feasibility_tolerance" value="$(arg feasibility_tolerance)"/>
+    <arg name="enable_close_goal_stop_trajectory" value="$(arg enable_close_goal_stop_trajectory)"/>
+    <arg name="close_goal_stop_max_distance" value="$(arg close_goal_stop_max_distance)"/>
+    <arg name="close_goal_stop_max_start_speed" value="$(arg close_goal_stop_max_start_speed)"/>
+    <arg name="close_goal_stop_time_scale" value="$(arg close_goal_stop_time_scale)"/>
     <arg name="tracking_error_replan_distance" value="$(arg tracking_error_replan_distance)"/>
     <arg name="tracking_lateral_error_replan_distance" value="$(arg tracking_lateral_error_replan_distance)"/>
     <arg name="tracking_error_replan_settle_time" value="$(arg tracking_error_replan_settle_time)"/>

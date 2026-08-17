@@ -36,6 +36,31 @@ def norm3(values):
     return math.sqrt(sum(v * v for v in values))
 
 
+def rotate_child_vector_to_parent(values, orientation):
+    """Rotate an Odometry child-frame vector into its header frame."""
+    if not finite3(values) or not valid_quaternion(orientation):
+        return None
+
+    q_norm = math.sqrt(sum(value * value for value in (
+        orientation.x, orientation.y, orientation.z, orientation.w)))
+    x = orientation.x / q_norm
+    y = orientation.y / q_norm
+    z = orientation.z / q_norm
+    w = orientation.w / q_norm
+    rotation = (
+        (1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w),
+         2.0 * (x * z + y * w)),
+        (2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z),
+         2.0 * (y * z - x * w)),
+        (2.0 * (x * z - y * w), 2.0 * (y * z + x * w),
+         1.0 - 2.0 * (x * x + y * y)),
+    )
+    return [
+        sum(rotation[row][column] * values[column] for column in range(3))
+        for row in range(3)
+    ]
+
+
 class PositionCmdToMavrosLocal:
     def __init__(self):
         self.enabled = bool(rospy.get_param("~enabled", False))
@@ -130,6 +155,7 @@ class PositionCmdToMavrosLocal:
         self.active_height_corridor_generation = 0
         self.corridor_transition_pending = False
         self.goal_trajectory_ids = {}
+        self.acknowledged_goal_trajectories = {}
         self.executing_goal_id = 0
         self.executing_trajectory_id = None
 
@@ -238,6 +264,11 @@ class PositionCmdToMavrosLocal:
                 key: value for key, value in self.goal_trajectory_ids.items()
                 if key >= generation
             }
+            self.acknowledged_goal_trajectories = {
+                key: value
+                for key, value in self.acknowledged_goal_trajectories.items()
+                if key >= generation
+            }
             if self.capture_hold_from_odom(require_height_band=True):
                 self.last_sp_pos = list(self.hold_pose[0])
                 self.last_sp_vel = [0.0, 0.0, 0.0]
@@ -272,6 +303,14 @@ class PositionCmdToMavrosLocal:
             if goal_id == previous[0] and trajectory_id <= previous[1]:
                 return
         self.goal_trajectory_ids[generation] = (goal_id, trajectory_id)
+        acknowledged = self.acknowledged_goal_trajectories.setdefault(
+            generation, {})
+        acknowledged[trajectory_id] = goal_id
+        if len(acknowledged) > 8:
+            newest_ids = sorted(acknowledged)[-8:]
+            self.acknowledged_goal_trajectories[generation] = {
+                key: acknowledged[key] for key in newest_ids
+            }
         rospy.logwarn(
             "position_cmd_adapter received goal trajectory ack: generation=%d "
             "goal_id=%d trajectory_id=%d",
@@ -321,9 +360,11 @@ class PositionCmdToMavrosLocal:
             return False
         acknowledgement = self.goal_trajectory_ids.get(
             self.active_height_corridor_generation)
+        acknowledged = self.acknowledged_goal_trajectories.get(
+            self.active_height_corridor_generation, {})
         return (
             acknowledgement is not None
-            and int(cmd.trajectory_id) == acknowledgement[1]
+            and acknowledged.get(int(cmd.trajectory_id)) == acknowledgement[0]
         )
 
     def publish_executing_goal(self):
@@ -344,22 +385,50 @@ class PositionCmdToMavrosLocal:
             return
         self.executing_goal_id = goal_id
         self.executing_trajectory_id = trajectory_id
+        generation = self.active_height_corridor_generation
+        acknowledged = self.acknowledged_goal_trajectories.get(generation)
+        if acknowledged is not None:
+            self.acknowledged_goal_trajectories[generation] = {
+                candidate_trajectory_id: candidate_goal_id
+                for candidate_trajectory_id, candidate_goal_id
+                in acknowledged.items()
+                if (
+                    candidate_goal_id > goal_id
+                    or (
+                        candidate_goal_id == goal_id
+                        and candidate_trajectory_id >= trajectory_id
+                    )
+                )
+            }
         self.publish_executing_goal()
 
     def command_is_authorized_for_course_goal(self, cmd):
         if not self.goal_trajectory_ack_topic:
             return True
-        if self.command_matches_current_goal_trajectory(cmd):
-            acknowledgement = self.goal_trajectory_ids[
-                self.active_height_corridor_generation]
-            self.set_executing_goal(acknowledgement[0], acknowledgement[1])
+        if cmd is None:
+            return False
+        trajectory_id = int(cmd.trajectory_id)
+        if (
+                self.executing_goal_id > 0
+                and self.executing_trajectory_id is not None
+                and trajectory_id == self.executing_trajectory_id):
             return True
-        return (
-            cmd is not None
-            and self.executing_goal_id > 0
-            and self.executing_trajectory_id is not None
-            and int(cmd.trajectory_id) == self.executing_trajectory_id
-        )
+        if not self.command_matches_current_goal_trajectory(cmd):
+            return False
+        generation = self.active_height_corridor_generation
+        acknowledged = self.acknowledged_goal_trajectories.get(generation, {})
+        goal_id = acknowledged.get(trajectory_id)
+        if goal_id is None:
+            return False
+        if goal_id < self.executing_goal_id:
+            return False
+        if (
+                goal_id == self.executing_goal_id
+                and self.executing_trajectory_id is not None
+                and trajectory_id < self.executing_trajectory_id):
+            return False
+        self.set_executing_goal(goal_id, trajectory_id)
+        return True
 
     def command_passes_initial_check(self, cmd):
         if self.initial_frame_ok or not self.reject_large_initial_error:
@@ -387,17 +456,15 @@ class PositionCmdToMavrosLocal:
     def replan_start_is_close_to_actual(self, cmd, pos):
         if (
                 cmd.trajectory_flag != PositionCommand.TRAJECTORY_STATUS_READY
-                or self.last_sp_trajectory_id is None
-                or int(cmd.trajectory_id) == self.last_sp_trajectory_id
+                or (
+                    self.last_sp_trajectory_id is not None
+                    and int(cmd.trajectory_id) == self.last_sp_trajectory_id
+                )
                 or not self.odom_is_fresh()):
             return False
 
         if self.goal_trajectory_ack_topic:
-            acknowledgement = self.goal_trajectory_ids.get(
-                self.active_height_corridor_generation)
-            acknowledged_trajectory = (
-                acknowledgement is not None
-                and int(cmd.trajectory_id) == acknowledgement[1])
+            acknowledged_trajectory = self.command_matches_current_goal_trajectory(cmd)
             executing_trajectory = (
                 self.executing_trajectory_id is not None
                 and int(cmd.trajectory_id) == self.executing_trajectory_id)
@@ -412,6 +479,19 @@ class PositionCmdToMavrosLocal:
             pos[1] - actual.y,
             pos[2] - actual.z,
         ]) <= self.max_replan_start_error
+
+    def replan_velocity_is_close_to_actual(self, cmd, vel):
+        if not self.odom_is_fresh():
+            return False
+        actual_child = self.odom.twist.twist.linear
+        actual_world = rotate_child_vector_to_parent(
+            (actual_child.x, actual_child.y, actual_child.z),
+            self.odom.pose.pose.orientation)
+        if actual_world is None:
+            return False
+        return norm3([
+            vel[index] - actual_world[index] for index in range(3)
+        ]) <= self.max_command_velocity_jump
 
     def command_validation_error(self, cmd):
         pos = [cmd.position.x, cmd.position.y, cmd.position.z]
@@ -470,7 +550,11 @@ class PositionCmdToMavrosLocal:
             )
             if (
                     velocity_jump > self.max_command_velocity_jump
-                    and not expected_terminal_hold):
+                    and not expected_terminal_hold
+                    and not (
+                        valid_replan_handover
+                        and self.replan_velocity_is_close_to_actual(cmd, vel)
+                    )):
                 return "command velocity jump %.3f exceeds %.3f" % (
                     velocity_jump, self.max_command_velocity_jump)
         return ""
@@ -563,10 +647,13 @@ class PositionCmdToMavrosLocal:
         if self.corridor_transition_pending and not self.force_hold:
             cmd_fresh = self.command_is_fresh(now)
             new_trajectory = self.command_matches_current_goal_trajectory(self.last_cmd)
+            validation_error = (
+                self.command_validation_error(self.last_cmd)
+                if cmd_fresh and new_trajectory else "")
             if (
                     cmd_fresh
                     and new_trajectory
-                    and not self.command_validation_error(self.last_cmd)):
+                    and not validation_error):
                 acknowledgement = self.goal_trajectory_ids[
                     self.active_height_corridor_generation]
                 self.set_executing_goal(
@@ -582,16 +669,21 @@ class PositionCmdToMavrosLocal:
                     self.active_height_corridor_generation,
                     int(self.last_cmd.trajectory_id))
             else:
+                wait_reason = (
+                    "command stale" if not cmd_fresh
+                    else "trajectory not acknowledged or not ready"
+                    if not new_trajectory
+                    else validation_error)
                 rospy.logwarn_throttle(
                     0.5,
                     "position_cmd_adapter waiting for a valid new trajectory in corridor "
-                    "generation %d: expected_id=%s current_id=%s fresh=%s",
+                    "generation %d: expected_id=%s current_id=%s fresh=%s reason=%s",
                     self.active_height_corridor_generation,
                     str(self.goal_trajectory_ids.get(
                         self.active_height_corridor_generation)),
                     str(int(self.last_cmd.trajectory_id))
                     if self.last_cmd is not None else "none",
-                    cmd_fresh)
+                    cmd_fresh, wait_reason)
 
         if self.force_hold or self.corridor_transition_pending:
             if self.hold_pose is None and not self.capture_hold_from_odom(

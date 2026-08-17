@@ -1558,6 +1558,42 @@ class CourseMissionManager:
                 "accepted global correction jumped active goal by %.2fm" % shift)
             return True
         if shift >= self.goal_refresh_distance or yaw_shift >= self.goal_refresh_yaw:
+            if waypoint["behavior"] == "stop":
+                refresh_dxy = math.hypot(
+                    new_goal[0] - self.local_goal[0],
+                    new_goal[1] - self.local_goal[1])
+                refresh_dz = abs(new_goal[2] - self.local_goal[2])
+                if (
+                        refresh_dxy <= waypoint["tolerance_xy"]
+                        and refresh_dz <= waypoint["tolerance_z"]
+                        and yaw_shift < self.goal_refresh_yaw):
+                    # This map correction is smaller than the accuracy already
+                    # accepted for this stop point. Keep the active local target;
+                    # repeated corrections are still compared with that frozen
+                    # target, so a later cumulative shift can trigger a refresh.
+                    self.goal_transform_stamp = self.accepted_transform_stamp
+                    self.last_goal_refresh_time = rospy.Time.now()
+                    rospy.logwarn(
+                        "ignoring %s goal refresh within waypoint tolerance: "
+                        "dxy=%.3fm dz=%.3fm",
+                        waypoint["name"], refresh_dxy, refresh_dz)
+                    return False
+                dxy, z_error, source = self.waypoint_error()
+                if (
+                        source in ("map", "local")
+                        and self.waypoint_position_reached(dxy, z_error)):
+                    # The aircraft is already inside this stop point's allowed
+                    # position range. Keep the existing trajectory for settling
+                    # instead of asking EGO to plan an unsupported centimetre-scale
+                    # move, but retain the latest yaw for the following action.
+                    self.local_goal_yaw = new_yaw
+                    self.goal_transform_stamp = self.accepted_transform_stamp
+                    self.last_goal_refresh_time = rospy.Time.now()
+                    rospy.logwarn(
+                        "ignoring small %s goal position refresh while already "
+                        "inside tolerance: shift=%.3fm dxy=%.3fm z=%.3fm",
+                        waypoint["name"], shift, dxy, z_error)
+                    return False
             rospy.logwarn(
                 "refreshing %s local goal after accepted correction: shift=%.3fm yaw=%.1fdeg",
                 waypoint["name"], shift, math.degrees(yaw_shift))
@@ -1621,6 +1657,9 @@ class CourseMissionManager:
                     current_z, new_goal[2], waypoint, extra_z):
                 return True
             self.last_goal_publish_time = rospy.Time(0)
+            # This refresh creates a new goal/corridor handshake. Its activation
+            # timeout must start here instead of inheriting the previous goal's age.
+            self.goal_prestream_start_time = rospy.Time(0)
             self.transition(self.SEND_GOAL)
             return True
         self.goal_transform_stamp = self.accepted_transform_stamp

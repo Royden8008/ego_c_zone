@@ -1,5 +1,7 @@
 // #include <fstream>
 #include <plan_manage/planner_manager.h>
+#include <plan_manage/close_goal_stop_trajectory.h>
+#include <plan_manage/course_trajectory_timing.h>
 #include <plan_manage/feasibility_refinement.h>
 #include <plan_manage/terminal_state_control_points.h>
 #include <plan_manage/trajectory_timing.h>
@@ -29,9 +31,16 @@ namespace ego_planner
     nh.param("manager/terminal_time_scale", pp_.terminal_time_scale_, 1.5);
     nh.param("manager/pass_through_retime_distance", pp_.pass_through_retime_distance_, 1.0);
     nh.param("manager/pass_through_time_scale", pp_.pass_through_time_scale_, 1.2);
+    nh.param("manager/enable_close_goal_stop_trajectory", pp_.enable_close_goal_stop_trajectory_, false);
+    nh.param("manager/close_goal_stop_max_distance", pp_.close_goal_stop_max_distance_, 0.25);
+    nh.param("manager/close_goal_stop_max_start_speed", pp_.close_goal_stop_max_start_speed_, 0.12);
+    nh.param("manager/close_goal_stop_time_scale", pp_.close_goal_stop_time_scale_, 1.25);
     nh.param("manager/terminal_position_tolerance", pp_.terminal_position_tolerance_, 0.03);
     nh.param("manager/terminal_velocity_tolerance", pp_.terminal_velocity_tolerance_, 0.03);
     nh.param("manager/terminal_acceleration_tolerance", pp_.terminal_acceleration_tolerance_, 0.05);
+    nh.param("manager/course_final_stretch_attempts", pp_.course_final_stretch_attempts_, 5);
+    nh.param("manager/course_final_stretch_max_step", pp_.course_final_stretch_max_step_, 1.50);
+    nh.param("manager/course_final_stretch_max_total", pp_.course_final_stretch_max_total_, 2.00);
     nh.param("manager/use_distinctive_trajs", pp_.use_distinctive_trajs, false);
     nh.param("manager/drone_id", pp_.drone_id, -1);
 
@@ -39,16 +48,30 @@ namespace ego_planner
         !std::isfinite(pp_.terminal_time_scale_) ||
         !std::isfinite(pp_.pass_through_retime_distance_) ||
         !std::isfinite(pp_.pass_through_time_scale_) ||
+        !std::isfinite(pp_.close_goal_stop_max_distance_) ||
+        !std::isfinite(pp_.close_goal_stop_max_start_speed_) ||
+        !std::isfinite(pp_.close_goal_stop_time_scale_) ||
         !std::isfinite(pp_.terminal_position_tolerance_) ||
         !std::isfinite(pp_.terminal_velocity_tolerance_) ||
         !std::isfinite(pp_.terminal_acceleration_tolerance_) ||
+        !std::isfinite(pp_.course_final_stretch_max_step_) ||
+        !std::isfinite(pp_.course_final_stretch_max_total_) ||
         pp_.terminal_retime_distance_ <= 0.0 ||
         pp_.terminal_time_scale_ < 1.0 ||
         pp_.pass_through_retime_distance_ <= 0.0 ||
         pp_.pass_through_time_scale_ < 1.0 ||
+        (pp_.enable_close_goal_stop_trajectory_ &&
+         (pp_.close_goal_stop_max_distance_ <= 0.0 ||
+          pp_.close_goal_stop_max_distance_ > 0.50 ||
+          pp_.close_goal_stop_max_start_speed_ <= 0.0 ||
+          pp_.close_goal_stop_max_start_speed_ > pp_.max_vel_ ||
+          pp_.close_goal_stop_time_scale_ < 1.0)) ||
         pp_.terminal_position_tolerance_ <= 0.0 ||
         pp_.terminal_velocity_tolerance_ <= 0.0 ||
-        pp_.terminal_acceleration_tolerance_ <= 0.0)
+        pp_.terminal_acceleration_tolerance_ <= 0.0 ||
+        pp_.course_final_stretch_attempts_ < 1 ||
+        pp_.course_final_stretch_max_step_ <= 1.0 ||
+        pp_.course_final_stretch_max_total_ <= 1.0)
     {
       ROS_FATAL("Invalid terminal/pass-through B-spline timing or tolerances.");
       ros::shutdown();
@@ -89,6 +112,16 @@ namespace ego_planner
  cout.precision(3);
  cout << "start: " << start_pt.transpose() << ", " << start_vel.transpose() << "\ngoal:" << local_target_pt.transpose() << ", " << local_target_vel.transpose()
  << endl;
+
+    if (isCloseGoalStopSegment(
+            pp_.enable_close_goal_stop_trajectory_, fix_terminal_state,
+            start_pt, local_target_pt, start_vel, local_target_vel,
+            pp_.close_goal_stop_max_distance_,
+            pp_.close_goal_stop_max_start_speed_))
+    {
+      return tryCloseGoalStopTrajectory(
+          start_pt, start_vel, start_acc, local_target_pt);
+    }
 
     if ((start_pt - local_target_pt).norm() < 0.2)
     {
@@ -429,31 +462,20 @@ namespace ego_planner
       {
         double final_ratio = 1.0;
         pos.checkFeasibility(final_ratio, false);
-        constexpr int kMaxCourseTrajectoryFinalStretchAttempts = 3;
-        constexpr double kMaxCourseTrajectorySingleStretch = 1.10;
-        constexpr double kMaxCourseTrajectoryCumulativeStretch = 1.25;
         if (fix_terminal_state &&
-            std::isfinite(final_ratio) && final_ratio > 1.0 &&
-            final_ratio <= kMaxCourseTrajectorySingleStretch)
+            std::isfinite(final_ratio) && final_ratio > 1.0)
         {
           double cumulative_stretch = 1.0;
           for (int attempt = 1;
-               attempt <= kMaxCourseTrajectoryFinalStretchAttempts &&
+               attempt <= pp_.course_final_stretch_attempts_ &&
                !final_feasible;
                ++attempt)
           {
             pos.checkFeasibility(final_ratio, false);
-            if (!std::isfinite(final_ratio) || final_ratio <= 1.0 ||
-                final_ratio > kMaxCourseTrajectorySingleStretch)
-              break;
-
-            double stretch = final_ratio * 1.01;
-            if (cumulative_stretch * stretch >
-                kMaxCourseTrajectoryCumulativeStretch)
-            {
-              stretch = kMaxCourseTrajectoryCumulativeStretch /
-                        cumulative_stretch;
-            }
+            const double stretch = boundedCourseTimeStretchStep(
+                final_ratio, cumulative_stretch,
+                pp_.course_final_stretch_max_step_,
+                pp_.course_final_stretch_max_total_, 1.01);
             if (stretch <= 1.0 + 1e-6)
               break;
 
@@ -471,10 +493,11 @@ namespace ego_planner
             feasibility_time_reallocated = true;
             ROS_WARN_STREAM(
                 "Final course B-spline time stretch attempt " << attempt << "/"
-                << kMaxCourseTrajectoryFinalStretchAttempts << ": step="
+                << pp_.course_final_stretch_attempts_ << ": step="
                 << stretch << "x cumulative=" << cumulative_stretch
                 << "x terminal_speed=" << local_target_vel.norm()
-                << "m/s feasible=" << (final_feasible ? "true" : "false"));
+                << "m/s required_before=" << final_ratio
+                << " feasible=" << (final_feasible ? "true" : "false"));
           }
         }
 
@@ -585,6 +608,98 @@ namespace ego_planner
     // success. YoY
     continous_failures_count_ = 0;
     return true;
+  }
+
+  bool EGOPlannerManager::tryCloseGoalStopTrajectory(
+      const Eigen::Vector3d &start_pt, const Eigen::Vector3d &start_vel,
+      const Eigen::Vector3d &start_acc, const Eigen::Vector3d &target_pt)
+  {
+    const double distance = (target_pt - start_pt).norm();
+    double duration = closeGoalStopDuration(
+        distance, start_vel.norm(), pp_.max_vel_, pp_.max_acc_,
+        pp_.close_goal_stop_time_scale_);
+    if (!std::isfinite(duration) || duration <= 0.0)
+      return false;
+
+    constexpr int kMaxTimingAttempts = 8;
+    constexpr double kTimingMargin = 1.03;
+    for (int attempt = 1; attempt <= kMaxTimingAttempts; ++attempt)
+    {
+      UniformBspline trajectory;
+      Eigen::MatrixXd control_points;
+      if (!buildCloseGoalStopBspline(
+              start_pt, start_vel, start_acc, target_pt, duration,
+              trajectory, control_points))
+        return false;
+
+      trajectory.setPhysicalLimits(
+          pp_.max_vel_, pp_.max_acc_, pp_.feasibility_tolerance_);
+      double required_ratio = 1.0;
+      if (!trajectory.checkFeasibility(required_ratio, false))
+      {
+        if (!std::isfinite(required_ratio) || required_ratio <= 1.0)
+          return false;
+        duration *= required_ratio * kTimingMargin;
+        continue;
+      }
+
+      const double actual_duration = trajectory.getTimeSum();
+      UniformBspline velocity = trajectory.getDerivative();
+      UniformBspline acceleration = velocity.getDerivative();
+      if ((trajectory.evaluateDeBoorT(0.0) - start_pt).norm() > 0.01 ||
+          (velocity.evaluateDeBoorT(0.0) - start_vel).norm() > 0.02)
+      {
+        ROS_ERROR("Rejecting close-goal stop trajectory with a discontinuous start.");
+        return false;
+      }
+
+      const Eigen::Vector3d final_position =
+          trajectory.evaluateDeBoorT(actual_duration);
+      const Eigen::Vector3d final_velocity =
+          velocity.evaluateDeBoorT(actual_duration);
+      const Eigen::Vector3d final_acceleration =
+          acceleration.evaluateDeBoorT(actual_duration);
+      if ((final_position - target_pt).norm() >
+              pp_.terminal_position_tolerance_ ||
+          final_velocity.norm() > pp_.terminal_velocity_tolerance_ ||
+          final_acceleration.norm() >
+              pp_.terminal_acceleration_tolerance_)
+      {
+        ROS_ERROR("Rejecting close-goal stop trajectory with an invalid terminal state.");
+        return false;
+      }
+
+      for (double t = 0.0; t < actual_duration; t += 0.01)
+      {
+        const Eigen::Vector3d point = trajectory.evaluateDeBoorT(t);
+        if (!grid_map_->isInFlightHeight(point) ||
+            grid_map_->getInflateOccupancy(point) != 0)
+        {
+          ROS_WARN("Close-goal stop path is not clear; holding and retrying.");
+          return false;
+        }
+      }
+      if (!grid_map_->isInFlightHeight(final_position) ||
+          grid_map_->getInflateOccupancy(final_position) != 0)
+      {
+        ROS_WARN("Close-goal stop endpoint is not clear; holding and retrying.");
+        return false;
+      }
+
+      updateTrajInfo(trajectory, ros::Time::now());
+      if (visualization_)
+        visualization_->displayOptimalList(control_points, 0);
+      continous_failures_count_ = 0;
+      ROS_WARN_STREAM(
+          "Dedicated close-goal stop B-spline ready: distance="
+          << distance << "m start_speed=" << start_vel.norm()
+          << "m/s duration=" << actual_duration << "s timing_attempt="
+          << attempt << "/" << kMaxTimingAttempts);
+      return true;
+    }
+
+    ROS_WARN("Close-goal stop timing remained infeasible; holding and retrying.");
+    return false;
   }
 
   bool EGOPlannerManager::EmergencyStop(Eigen::Vector3d stop_pos)

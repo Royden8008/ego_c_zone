@@ -470,6 +470,110 @@ class CourseMissionManagerTest(unittest.TestCase):
         self.assertAlmostEqual(manager.local_goal_yaw, 0.70)
         self.assertEqual(manager.goal_transform_stamp, rospy.Time(2))
 
+    def test_global_refresh_restarts_goal_activation_timeout(self):
+        manager = self.bare_manager()
+        manager.state = manager.FLYING
+        manager.current_waypoint = {
+            "name": "RECOGNIZE_1",
+            "allow_local_odom_only": False,
+            "hold_entry_yaw": False,
+            "behavior": "stop",
+            "height_corridor_margin": 0.12,
+            "tolerance_xy": 0.10,
+            "tolerance_z": 0.10,
+        }
+        manager.local_goal = (1.0, 2.0, 1.3)
+        manager.local_goal_yaw = 0.0
+        manager.goal_transform_stamp = rospy.Time(1)
+        manager.accepted_transform_stamp = rospy.Time(2)
+        manager.last_goal_refresh_time = rospy.Time(0)
+        manager.goal_refresh_min_interval = 0.0
+        manager.goal_refresh_jump_limit = 0.2
+        manager.goal_refresh_distance = 0.05
+        manager.goal_refresh_yaw = math.radians(2.0)
+        manager.goal_prestream_start_time = rospy.Time(10)
+        manager.last_goal_publish_time = rospy.Time(10)
+        manager.global_ready = lambda _allow_stale: True
+        manager.transform_waypoint = lambda _waypoint: (
+            (1.12, 2.0, 1.3), 0.0)
+        manager.local_goal_validation_error = lambda _waypoint, _goal: ""
+        manager.waypoint_error = lambda: (0.30, 0.01, "map")
+        manager.transition = lambda state: setattr(manager, "state", state)
+
+        self.assertTrue(manager.maybe_refresh_goal())
+        self.assertEqual(manager.state, manager.SEND_GOAL)
+        self.assertEqual(manager.goal_prestream_start_time, rospy.Time(0))
+        self.assertEqual(manager.last_goal_publish_time, rospy.Time(0))
+        self.assertEqual(manager.pending_goal_id, 1)
+        self.assertEqual(manager.pending_height_corridor_generation, 1)
+
+    def test_stop_goal_ignores_map_correction_within_waypoint_tolerance(self):
+        manager = self.bare_manager()
+        manager.state = manager.FLYING
+        manager.current_waypoint = {
+            "name": "RECOGNIZE_1",
+            "allow_local_odom_only": False,
+            "hold_entry_yaw": False,
+            "behavior": "stop",
+            "tolerance_xy": 0.11,
+            "tolerance_z": 0.10,
+        }
+        manager.local_goal = (3.669, -1.574, 1.351)
+        manager.local_goal_yaw = 0.0
+        manager.goal_transform_stamp = rospy.Time(1)
+        manager.accepted_transform_stamp = rospy.Time(2)
+        manager.last_goal_refresh_time = rospy.Time(0)
+        manager.goal_refresh_min_interval = 0.0
+        manager.goal_refresh_jump_limit = 0.2
+        manager.goal_refresh_distance = 0.05
+        manager.goal_refresh_yaw = math.radians(2.0)
+        manager.global_ready = lambda _allow_stale: True
+        manager.transform_waypoint = lambda _waypoint: (
+            (3.671, -1.574, 1.300), 0.0)
+        manager.local_goal_validation_error = lambda _waypoint, _goal: ""
+        manager.waypoint_error = lambda: (0.18, 0.05, "map")
+
+        self.assertFalse(manager.maybe_refresh_goal())
+        self.assertEqual(manager.state, manager.FLYING)
+        self.assertEqual(manager.local_goal, (3.669, -1.574, 1.351))
+        self.assertEqual(manager.goal_transform_stamp, rospy.Time(2))
+        self.assertEqual(manager.pending_goal_id, 0)
+
+    def test_stop_goal_inside_tolerance_ignores_small_position_refresh(self):
+        manager = self.bare_manager()
+        manager.state = manager.FLYING
+        manager.current_waypoint = {
+            "name": "RECOGNIZE_1",
+            "allow_local_odom_only": False,
+            "hold_entry_yaw": False,
+            "behavior": "stop",
+            "tolerance_xy": 0.11,
+            "tolerance_z": 0.10,
+        }
+        manager.local_goal = (1.0, 2.0, 1.3)
+        manager.local_goal_yaw = 0.0
+        manager.goal_transform_stamp = rospy.Time(1)
+        manager.accepted_transform_stamp = rospy.Time(2)
+        manager.last_goal_refresh_time = rospy.Time(0)
+        manager.goal_refresh_min_interval = 0.0
+        manager.goal_refresh_jump_limit = 0.2
+        manager.goal_refresh_distance = 0.05
+        manager.goal_refresh_yaw = math.radians(2.0)
+        manager.goal_prestream_start_time = rospy.Time(10)
+        manager.global_ready = lambda _allow_stale: True
+        manager.transform_waypoint = lambda _waypoint: (
+            (1.06, 2.0, 1.3), 0.10)
+        manager.local_goal_validation_error = lambda _waypoint, _goal: ""
+        manager.waypoint_error = lambda: (0.08, 0.05, "map")
+
+        self.assertFalse(manager.maybe_refresh_goal())
+        self.assertEqual(manager.state, manager.FLYING)
+        self.assertEqual(manager.goal_transform_stamp, rospy.Time(2))
+        self.assertEqual(manager.goal_prestream_start_time, rospy.Time(10))
+        self.assertEqual(manager.pending_goal_id, 0)
+        self.assertEqual(manager.pending_height_corridor_generation, 0)
+        self.assertAlmostEqual(manager.local_goal_yaw, 0.10)
+
     def test_pass_through_waits_until_actual_crosses_center_plane(self):
         manager = self.bare_manager()
         manager.current_waypoint = {

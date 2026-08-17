@@ -199,9 +199,16 @@ namespace ego_planner
     double terminal_time_scale_;          // safety factor over the acceleration-limited minimum time
     double pass_through_retime_distance_; // retime short trajectories with nonzero terminal velocity
     double pass_through_time_scale_;       // safety factor for pass-through retiming
+    bool enable_close_goal_stop_trajectory_;
+    double close_goal_stop_max_distance_;
+    double close_goal_stop_max_start_speed_;
+    double close_goal_stop_time_scale_;
     double terminal_position_tolerance_;
     double terminal_velocity_tolerance_;
     double terminal_acceleration_tolerance_;
+    int course_final_stretch_attempts_;
+    double course_final_stretch_max_step_;
+    double course_final_stretch_max_total_;
     bool use_distinctive_trajs;
     int drone_id; // single drone: drone_id <= -1, swarm: drone_id >= 0
 

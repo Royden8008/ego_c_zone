@@ -37,6 +37,10 @@
   <arg name="course_planning_failure_retry_interval" default="0.0"/> <!-- 完整赛道规划失败后的重试间隔；0保持旧任务行为。 -->
   <arg name="enable_tracking_error_replan" default="false"/> <!-- 默认保持原版行为；完整赛道显式开启。 -->
   <arg name="feasibility_tolerance" default="0.05"/> <!-- 动力学可行性比例余量；正式完整赛道可设为0。 -->
+  <arg name="enable_close_goal_stop_trajectory" default="false"/> <!-- 完整赛道可启用近距离平滑停车；独立C区默认不变。 -->
+  <arg name="close_goal_stop_max_distance" default="0.25"/> <!-- 近距离停车轨迹允许处理的最大距离。 -->
+  <arg name="close_goal_stop_max_start_speed" default="0.12"/> <!-- 速度降到该值以下才允许生成近距离停车轨迹。 -->
+  <arg name="close_goal_stop_time_scale" default="1.25"/> <!-- 近距离停车时间安全倍率。 -->
   <arg name="tracking_error_replan_distance" default="0.15"/>
   <arg name="tracking_lateral_error_replan_distance" default="0.12"/>
   <arg name="tracking_error_replan_settle_time" default="0.4"/>
@@ -183,9 +187,16 @@
     <param name="manager/terminal_time_scale" value="1.2" type="double"/> <!-- 重要：终点短轨迹相对理论最短时间的安全倍率；最终仍执行速度/加速度可行性检查。 -->
     <param name="manager/pass_through_retime_distance" value="1.0" type="double"/> <!-- pass_through 短轨迹在该距离内单独重算时间，避免最后半米被分配十几秒。 -->
     <param name="manager/pass_through_time_scale" value="1.2" type="double"/> <!-- 穿越短轨迹相对理论最短时间的安全倍率；最终仍执行完整可行性和碰撞检查。 -->
+    <param name="manager/enable_close_goal_stop_trajectory" value="$(arg enable_close_goal_stop_trajectory)" type="bool"/> <!-- 小幅定位修正产生近距离stop目标时，生成平滑短轨迹。 -->
+    <param name="manager/close_goal_stop_max_distance" value="$(arg close_goal_stop_max_distance)" type="double"/>
+    <param name="manager/close_goal_stop_max_start_speed" value="$(arg close_goal_stop_max_start_speed)" type="double"/>
+    <param name="manager/close_goal_stop_time_scale" value="$(arg close_goal_stop_time_scale)" type="double"/>
     <param name="manager/terminal_position_tolerance" value="0.03" type="double"/> <!-- stop 轨迹发布前的终点位置误差上限。 -->
     <param name="manager/terminal_velocity_tolerance" value="0.03" type="double"/> <!-- stop 轨迹发布前的终点速度上限。 -->
     <param name="manager/terminal_acceleration_tolerance" value="0.05" type="double"/> <!-- stop 轨迹发布前的终点加速度上限。 -->
+    <param name="manager/course_final_stretch_attempts" value="5" type="int"/> <!-- 终点轨迹动力学不合格时，最多尝试延长时间的次数。 -->
+    <param name="manager/course_final_stretch_max_step" value="1.50" type="double"/> <!-- 单次最多延长到原时间的倍数。 -->
+    <param name="manager/course_final_stretch_max_total" value="2.00" type="double"/> <!-- 累计最多延长到原时间的倍数；仍不合格则拒绝轨迹。 -->
     <param name="manager/use_distinctive_trajs" value="$(arg use_distinctive_trajs)" type="bool"/> <!-- 重要：启用不同绕障方向的候选轨迹。 -->
     <param name="manager/drone_id" value="$(arg drone_id)"/> <!-- 单机为 0。 -->
 

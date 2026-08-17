@@ -77,4 +77,10 @@ if(CATKIN_ENABLE_TESTING)
   if(TARGET test_pass_through_constraint)
     target_link_libraries(test_pass_through_constraint ${catkin_LIBRARIES})
   endif()
+
+  catkin_add_gtest(test_close_goal_stop_trajectory
+    test/test_close_goal_stop_trajectory.cpp)
+  if(TARGET test_close_goal_stop_trajectory)
+    target_link_libraries(test_close_goal_stop_trajectory ${catkin_LIBRARIES})
+  endif()
 endif()

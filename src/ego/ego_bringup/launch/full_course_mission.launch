@@ -23,10 +23,10 @@
   <arg name="takeoff_z" default="1.35"/> <!-- 重要：绝对起飞悬停高度；要求起飞地面附近 FAST-LIO z 约为 0。 -->
   <arg name="flight_z_min" default="0.40"/> <!-- 重要：全任务允许的绝对最低规划和执行高度，单位 m。 -->
   <arg name="flight_z_max" default="1.75"/> <!-- 重要：全任务允许的绝对最高规划和执行高度，单位 m。 -->
-  <arg name="max_vel" default="0.35"/> <!-- 重要：EGO 三维合速度硬上限，单位 m/s。 -->
-  <arg name="max_acc" default="0.20"/> <!-- 重要：EGO 三维合加速度硬上限，单位 m/s^2。 -->
+  <arg name="max_vel" default="0.30"/> <!-- 重要：EGO 三维合速度硬上限，单位 m/s。 -->
+  <arg name="max_acc" default="0.25"/> <!-- 重要：EGO 三维合加速度硬上限，单位 m/s^2。 -->
   <arg name="planning_horizon" default="5.0"/> <!-- EGO 局部规划向前看的距离，单位 m。 -->
-  <arg name="obstacles_inflation" default="0.32"/> <!-- 重要：XY 圆形硬膨胀半径，应覆盖机体半径和误差余量，单位 m。 -->
+  <arg name="obstacles_inflation" default="0.33"/> <!-- 重要：XY 圆形硬膨胀半径，应覆盖机体半径和误差余量，单位 m。 -->
   <arg name="vertical_inflation" default="0.10"/> <!-- 障碍物在 Z 方向上下各膨胀的距离，单位 m。 -->
   <arg name="use_cylindrical_inflation" default="true"/> <!-- true：使用 XY 圆形、Z 向柱状膨胀。 -->
 
@@ -43,6 +43,10 @@
   <arg name="stop_vertical_speed_max" default="0.05"/> <!-- stop 航点判定停稳时的最大垂直速度绝对值，单位 m/s。 -->
   <arg name="pass_through_speed" default="0.15"/> <!-- pass_through 航点穿过中心时保留的默认速度，单位 m/s。 -->
   <arg name="pass_through_lateral_tolerance" default="0.08"/> <!-- 实际越过中心平面时允许的最大径向误差，单位 m。 -->
+  <arg name="enable_close_goal_stop_trajectory" default="true"/> <!-- 小幅定位修正后仍可完成厘米级短距离停车，不再卡住。 -->
+  <arg name="close_goal_stop_max_distance" default="0.25"/> <!-- 只处理25cm以内的stop目标。 -->
+  <arg name="close_goal_stop_max_start_speed" default="0.12"/> <!-- 飞机先减速后再执行短距离修正。 -->
+  <arg name="close_goal_stop_time_scale" default="1.25"/> <!-- 给短距离停车留出动力学余量。 -->
 
   <!-- ==================== 实际轨迹偏差修正 ==================== -->
   <arg name="enable_tracking_error_replan" default="true"/> <!-- 完整赛道启用实际状态偏离规划轨迹后的纠偏重规划。 -->
@@ -101,6 +105,10 @@
     <arg name="adapter_executing_goal_topic" value="$(arg adapter_executing_goal_topic)"/> <!-- 回报实际接管的目标和轨迹。 -->
     <arg name="enable_tracking_error_replan" value="$(arg enable_tracking_error_replan)"/> <!-- 启用从实际 odom 状态纠偏重规划。 -->
     <arg name="feasibility_tolerance" value="0.0"/> <!-- 重要：不允许超过速度和加速度硬上限的比例余量。 -->
+    <arg name="enable_close_goal_stop_trajectory" value="$(arg enable_close_goal_stop_trajectory)"/>
+    <arg name="close_goal_stop_max_distance" value="$(arg close_goal_stop_max_distance)"/>
+    <arg name="close_goal_stop_max_start_speed" value="$(arg close_goal_stop_max_start_speed)"/>
+    <arg name="close_goal_stop_time_scale" value="$(arg close_goal_stop_time_scale)"/>
     <arg name="tracking_error_replan_distance" value="$(arg tracking_error_replan_distance)"/> <!-- 三维总偏差阈值。 -->
     <arg name="tracking_lateral_error_replan_distance" value="$(arg tracking_lateral_error_replan_distance)"/> <!-- 横向偏差阈值。 -->
     <arg name="tracking_error_replan_settle_time" value="$(arg tracking_error_replan_settle_time)"/> <!-- 超限持续时间。 -->
