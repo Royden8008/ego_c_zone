@@ -9,12 +9,16 @@ SETUP_FILE="${SCRIPT_DIR}/devel/setup.bash"
 usage() {
   cat <<'EOF'
 用法:
-  ./record_c_zone_bag.sh [--raw] [--output-dir 目录]
+  ./record_c_zone_bag.sh [--full] [--raw] [--output-dir 目录]
 
 选项:
-  --raw              额外录制 /livox/lidar 和 /livox/imu，文件会明显增大
+  --full             额外录制机体点云和完整膨胀障碍图，文件会明显增大
+  --raw              额外录制 /livox/lidar 和 /livox/imu，文件会非常大
   --output-dir DIR   保存目录，默认是工作空间内的 rosbags 目录
   -h, --help         显示帮助
+
+默认模式会录制定位、规划、飞控、任务和识别诊断话题，
+不录制重复的机体点云和体积很大的完整膨胀障碍图。
 
 建议顺序:
   1. 启动 start_hardware_bringup.sh
@@ -24,11 +28,16 @@ usage() {
 EOF
 }
 
+include_full=false
 include_raw=false
 output_dir="${C_ZONE_BAG_DIR:-${SCRIPT_DIR}/rosbags}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --full)
+      include_full=true
+      shift
+      ;;
     --raw)
       include_raw=true
       shift
@@ -78,9 +87,12 @@ required_topics=(
   /Odometry
   /Odometry_velocity_valid
   /cloud_registered
-  /cloud_registered_body
   /mavros/local_position/odom
 )
+
+if [[ "${include_full}" == true ]]; then
+  required_topics+=(/cloud_registered_body)
+fi
 
 if [[ "${include_raw}" == true ]]; then
   required_topics+=(/livox/lidar /livox/imu)
@@ -97,11 +109,7 @@ topics=(
   /Odometry
   /Odometry_velocity_valid
   /cloud_registered
-  /cloud_registered_body
   /mavros/local_position/odom
-  /mavros/local_position/pose
-  /mavros/local_position/velocity_local
-  /mavros/vision_pose/pose
   /mavros/odometry/in
   /mavros/odometry/out
   /mavros/estimator_status
@@ -114,12 +122,7 @@ topics=(
   /drone_0_planning/bspline
   /drone_0_planning/stop
   /drone_0_ego_planner_node/goal_point
-  /drone_0_ego_planner_node/global_list
-  /drone_0_ego_planner_node/init_list
-  /drone_0_ego_planner_node/optimal_list
-  /drone_0_ego_planner_node/a_star_list
   /drone_0_ego_planner_node/grid_map/occupancy
-  /drone_0_ego_planner_node/grid_map/occupancy_inflate
   /c_zone_mission_manager/state
   /c_zone_mission_manager/done
   /c_zone_mission_manager/failed
@@ -128,7 +131,6 @@ topics=(
   /position_cmd_adapter/fault
   /position_cmd_adapter/force_hold
   /fast_lio_mavros_bridge/status
-  /fast_lio_mavros_bridge/vision_pose_candidate
   /fast_lio_mavros_bridge/odometry_candidate
   /c_zone_tracking_monitor/diagnostics
   /global_localization/status
@@ -137,7 +139,6 @@ topics=(
   /global_localization/accepted_transform
   /global_localization/global_pose
   /global_localization/map_to_camera_init_candidate
-  /global_localization/ground_truth_marker
   /course_mission_manager/state
   /course_mission_manager/current_waypoint
   /course_mission_manager/done
@@ -150,13 +151,18 @@ topics=(
   /course_mission/recognition_result
   /course_mission/recognition_ready
   /course_mission/recognition_status
-  /body_frame/path
-  /path
   /diagnostics
   /tf
   /tf_static
   /rosout
 )
+
+if [[ "${include_full}" == true ]]; then
+  topics+=(
+    /cloud_registered_body
+    /drone_0_ego_planner_node/grid_map/occupancy_inflate
+  )
+fi
 
 if [[ "${include_raw}" == true ]]; then
   topics+=(/livox/lidar /livox/imu)
@@ -168,6 +174,7 @@ bag_path="${output_dir}/c_zone_${timestamp}.bag"
 
 echo "C 区录包即将开始"
 echo "保存位置: ${bag_path}"
+echo "完整点云与膨胀障碍图: ${include_full}"
 echo "原始 Mid360 数据: ${include_raw}"
 echo "请在另一个终端启动 C 区任务或完整赛道任务。"
 echo "飞行结束后按 Ctrl+C 停止并写完 bag 索引。"

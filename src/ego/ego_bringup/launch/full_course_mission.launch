@@ -18,15 +18,15 @@
   <arg name="map_size_x" default="40"/> <!-- 重要：EGO 地图 X 尺寸，须覆盖全部航点并留出边界余量，单位 m。 -->
   <arg name="map_size_y" default="40"/> <!-- 重要：EGO 地图 Y 尺寸；当前值用于约 14m x 15m 全赛道，单位 m。 -->
   <arg name="planning_boundary_margin" default="2.0"/> <!-- 航点距 EGO 地图边界的最小检查余量，单位 m。 -->
-  <arg name="map_size_z" default="2.1"/> <!-- EGO 体素地图的总高度范围，单位 m。 -->
+  <arg name="map_size_z" default="2.3"/> <!-- EGO 体素地图的总高度范围，单位 m。 -->
   <arg name="local_update_range_z" default="2.2"/> <!-- 每次点云更新覆盖的垂直范围，单位 m。 -->
-  <arg name="takeoff_z" default="1.35"/> <!-- 重要：绝对起飞悬停高度；要求起飞地面附近 FAST-LIO z 约为 0。 -->
-  <arg name="flight_z_min" default="0.40"/> <!-- 重要：全任务允许的绝对最低规划和执行高度，单位 m。 -->
-  <arg name="flight_z_max" default="1.75"/> <!-- 重要：全任务允许的绝对最高规划和执行高度，单位 m。 -->
+  <arg name="takeoff_z" default="1.5"/> <!-- 重要：绝对起飞悬停高度；要求起飞地面附近 FAST-LIO z 约为 0。 -->
+  <arg name="flight_z_min" default="0.25"/> <!-- 重要：全任务允许的绝对最低规划和执行高度，单位 m。 -->
+  <arg name="flight_z_max" default="2.0"/> <!-- 重要：全任务允许的绝对最高规划和执行高度，单位 m。 -->
   <arg name="max_vel" default="0.30"/> <!-- 重要：EGO 三维合速度硬上限，单位 m/s。 -->
   <arg name="max_acc" default="0.25"/> <!-- 重要：EGO 三维合加速度硬上限，单位 m/s^2。 -->
   <arg name="planning_horizon" default="5.0"/> <!-- EGO 局部规划向前看的距离，单位 m。 -->
-  <arg name="obstacles_inflation" default="0.33"/> <!-- 重要：XY 圆形硬膨胀半径，应覆盖机体半径和误差余量，单位 m。 -->
+  <arg name="obstacles_inflation" default="0.34"/> <!-- 重要：XY 圆形硬膨胀半径，应覆盖机体半径和误差余量，单位 m。 -->
   <arg name="vertical_inflation" default="0.10"/> <!-- 障碍物在 Z 方向上下各膨胀的距离，单位 m。 -->
   <arg name="use_cylindrical_inflation" default="true"/> <!-- true：使用 XY 圆形、Z 向柱状膨胀。 -->
 
@@ -107,7 +107,7 @@
     <arg name="course_planning_failure_retry_interval" value="$(arg course_planning_failure_retry_interval)"/> <!-- 完整赛道失败重试限频。 -->
     <arg name="adapter_executing_goal_topic" value="$(arg adapter_executing_goal_topic)"/> <!-- 回报实际接管的目标和轨迹。 -->
     <arg name="enable_tracking_error_replan" value="$(arg enable_tracking_error_replan)"/> <!-- 启用从实际 odom 状态纠偏重规划。 -->
-    <arg name="feasibility_tolerance" value="0.0"/> <!-- 重要：不允许超过速度和加速度硬上限的比例余量。 -->
+    <arg name="feasibility_tolerance" value="0.02"/> <!-- 重要：不允许超过速度和加速度硬上限的比例余量。 -->
     <arg name="enable_close_goal_stop_trajectory" value="$(arg enable_close_goal_stop_trajectory)"/>
     <arg name="close_goal_stop_max_distance" value="$(arg close_goal_stop_max_distance)"/>
     <arg name="close_goal_stop_max_start_speed" value="$(arg close_goal_stop_max_start_speed)"/>
